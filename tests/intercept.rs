@@ -726,3 +726,180 @@ async fn the_console_turns_interception_off_and_on_and_hands_out_the_ca() {
         .unwrap();
     assert_eq!(anonymous.status(), 401);
 }
+
+/// `method path` on the console with the router token and `body`.
+async fn console_send(
+    router: &TestRouter,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&str>,
+) -> reqwest::Response {
+    let mut request = router.http.request(method, router.url(path)).header(
+        "authorization",
+        format!("Bearer {}", support::router::TOKEN),
+    );
+    if let Some(body) = body {
+        request = request
+            .header("content-type", "application/json")
+            .body(body.to_owned());
+    }
+    request.send().await.unwrap()
+}
+
+#[tokio::test]
+async fn console_actions_without_a_listener_are_404s() {
+    let backend = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(&backend.url(), "")).await;
+
+    for (method, path, body) in [
+        (
+            reqwest::Method::POST,
+            "/api/intercept/switch",
+            Some(r#"{"on": false}"#),
+        ),
+        (reqwest::Method::DELETE, "/api/intercept/refused", None),
+        (reqwest::Method::GET, "/api/intercept/ca.pem", None),
+    ] {
+        let res = console_send(&router, method, path, body).await;
+        assert_eq!(res.status(), 404, "{path}");
+        let error: Value = res.json().await.unwrap();
+        assert_eq!(error["error"]["type"], "not_found_error", "{path}");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("[intercept]")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_console_says_when_the_switch_or_the_certificate_cannot_be_reached() {
+    use std::os::unix::fs::PermissionsExt;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let mode = |m| std::fs::set_permissions(ca.path(), std::fs::Permissions::from_mode(m)).unwrap();
+
+    mode(0o500);
+    let res = console_send(
+        &router,
+        reqwest::Method::POST,
+        "/api/intercept/switch",
+        Some(r#"{"on": false}"#),
+    )
+    .await;
+    mode(0o700);
+    assert_eq!(res.status(), 500);
+    let error: Value = res.json().await.unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot change the switch"),
+        "{error}"
+    );
+
+    std::fs::remove_file(ca.path().join(anthroxy::intercept::ca::CERT_FILE)).unwrap();
+    let res = console(&router, "/api/intercept/ca.pem").await;
+    assert_eq!(res.status(), 500);
+}
+
+#[tokio::test]
+async fn the_console_counts_every_outcome_and_clears_refused_hosts() {
+    let backend = MockUpstream::start(echo).await;
+    let origin =
+        MockUpstream::start(
+            |received: &Received| match received.path_and_query.as_str() {
+                // Already lists every configured model: nothing to add.
+                "/api/claude_cli/bootstrap" => json_response(
+                    200,
+                    json!({"additional_model_options": [{"model": "fast"}, {"model": "smart"}]}),
+                ),
+                path if path.ends_with("/app_start") => {
+                    json_response(503, json!({"error": "down"}))
+                }
+                _ => json_response(200, json!({})),
+            },
+        )
+        .await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+    let proxy = router.intercept.unwrap();
+    let client = client(&router, ca.path());
+    client
+        .get("https://api.anthropic.com/api/claude_cli/bootstrap")
+        .send()
+        .await
+        .unwrap();
+    client
+        .get("https://claude.ai/edge-api/bootstrap/org/app_start")
+        .send()
+        .await
+        .unwrap();
+    let plain = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{proxy}")).unwrap())
+        .build()
+        .unwrap();
+    plain
+        .get(format!("{}/plain", origin.url()))
+        .send()
+        .await
+        .unwrap();
+    reqwest::get(format!("http://{proxy}/")).await.unwrap();
+    // A client that does not trust the CA ends the handshake with an alert.
+    let untrusting = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{proxy}")).unwrap())
+        .tls_built_in_root_certs(true)
+        .build()
+        .unwrap();
+    assert!(untrusting.get("https://claude.ai/").send().await.is_err());
+
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+
+    let seen = &body["seen"];
+    assert_eq!(seen["connections"]["plain"], 1);
+    assert_eq!(seen["connections"]["rejected"], 1);
+    assert_eq!(seen["connections"]["handshake_failed"], 1);
+    assert_eq!(seen["lists"]["bootstrap"]["result"], "unchanged");
+    assert_eq!(seen["lists"]["app_start"]["result"], "status");
+    assert_eq!(seen["lists"]["app_start"]["status"], 503);
+    assert_eq!(body["switch"]["refused_hosts"], json!(["claude.ai"]));
+
+    let cleared: Value = console_send(
+        &router,
+        reqwest::Method::DELETE,
+        "/api/intercept/refused",
+        None,
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(cleared["refused_hosts"], json!([]));
+}
+
+#[tokio::test]
+async fn the_console_says_when_intercept_left_the_file() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let without = config_with_backend("http://127.0.0.1:9", "");
+    router
+        .reload
+        .apply(&anthroxy::config::Config::parse(&without, anthroxy::config::process_env).unwrap())
+        .unwrap();
+
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["in_file"], false);
+    assert_eq!(body["allow"], json!([]));
+}
