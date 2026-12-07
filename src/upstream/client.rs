@@ -153,6 +153,12 @@ impl UpstreamClient {
         }
     }
 
+    /// The HTTP client for `transport`, for a request that is relayed rather
+    /// than routed: no retries, no timeouts beyond the connect timeout.
+    pub fn http(&self, transport: Transport) -> &reqwest::Client {
+        self.clients.get(transport)
+    }
+
     /// Forwards `request`, returning as soon as response headers arrive.
     ///
     /// Retries connection failures and configured statuses with backoff. A

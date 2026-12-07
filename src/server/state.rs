@@ -31,10 +31,6 @@ pub struct Snapshot {
     pub body_log: Option<BodyLog>,
     /// Set unless `stats.enabled = false`.
     pub stats: Option<StatsLog>,
-    /// Relays intercepted requests to their host; set when `[intercept]` is.
-    /// No total timeout: a relayed answer may stream for as long as the
-    /// host sends it.
-    pub forward: Option<reqwest::Client>,
 }
 
 impl Snapshot {
@@ -64,19 +60,6 @@ impl Snapshot {
             ),
             false => None,
         };
-        let forward = match config.intercept {
-            Some(_) => Some(
-                crate::upstream::HttpClients::build(
-                    &config.upstream,
-                    &config.backends,
-                    None,
-                    [crate::upstream::Transport::default()],
-                )?
-                .get(crate::upstream::Transport::default())
-                .clone(),
-            ),
-            None => None,
-        };
         let live = registry
             .live_backends()
             .into_iter()
@@ -91,7 +74,6 @@ impl Snapshot {
             max_body_bytes: config.server.max_body_bytes,
             body_log,
             stats,
-            forward,
         })
     }
 }

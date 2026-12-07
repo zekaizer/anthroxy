@@ -5,9 +5,8 @@ use axum::body::Body;
 use axum::response::Response;
 use bytes::Bytes;
 use http::header::{
-    ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, ETAG, HOST, HeaderMap, HeaderName,
-    IF_MODIFIED_SINCE, IF_NONE_MATCH, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, TE, TRAILER,
-    TRANSFER_ENCODING, UPGRADE,
+    ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, ETAG, HOST, HeaderMap, IF_MODIFIED_SINCE,
+    IF_NONE_MATCH, TRANSFER_ENCODING,
 };
 use http::request::Parts;
 use http::{HeaderValue, StatusCode};
@@ -17,20 +16,18 @@ use crate::server::RouterError;
 /// Largest answer read whole to be rewritten.
 const MAX_REWRITTEN_BYTES: usize = 16 * 1024 * 1024;
 
-/// Rewrites a 200 answer's body; `None` passes it unchanged.
-pub type Rewrite = Box<dyn FnOnce(&[u8]) -> Option<Vec<u8>> + Send>;
-
 /// Sends the request in `parts` with `body` to `origin` (`scheme://host[:port]`)
 /// through `client`. With `rewrite`, the request asks for an unencoded,
-/// unconditional answer so a 200 can be read and rewritten. `host` names the
-/// intercepted host in an error.
+/// unconditional answer so a 200 can be read and rewritten; `rewrite`
+/// returning `None` passes it unchanged. `host` names the intercepted host
+/// in an error.
 pub async fn send(
     client: &reqwest::Client,
     host: &str,
     origin: &str,
     parts: Parts,
     body: Bytes,
-    rewrite: Option<Rewrite>,
+    rewrite: Option<impl FnOnce(&[u8]) -> Option<Vec<u8>>>,
 ) -> Result<Response, RouterError> {
     let failed = |detail: String| RouterError::Forward {
         host: host.to_owned(),
@@ -98,8 +95,6 @@ async fn read_whole(mut upstream: reqwest::Response) -> Result<Option<Bytes>, re
 /// `headers` without those that describe one hop rather than the message,
 /// and without whatever `Connection` names.
 fn relayed(headers: &HeaderMap) -> HeaderMap {
-    static KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
-    static PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
     let named: Vec<String> = headers
         .get_all(CONNECTION)
         .iter()
@@ -107,29 +102,19 @@ fn relayed(headers: &HeaderMap) -> HeaderMap {
         .flat_map(|value| value.split(','))
         .map(|name| name.trim().to_ascii_lowercase())
         .collect();
-    let mut out = headers.clone();
-    for name in [
-        &CONNECTION,
-        &KEEP_ALIVE,
-        &PROXY_CONNECTION,
-        &PROXY_AUTHENTICATE,
-        &PROXY_AUTHORIZATION,
-        &TE,
-        &TRAILER,
-        &TRANSFER_ENCODING,
-        &UPGRADE,
-    ] {
-        out.remove(name);
-    }
-    for name in named {
-        out.remove(name.as_str());
-    }
-    out
+    headers
+        .iter()
+        .filter(|(name, _)| {
+            !crate::upstream::is_hop_by_hop(name) && !named.iter().any(|n| n == name.as_str())
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http::HeaderName;
 
     #[test]
     fn hop_headers_and_those_connection_names_are_not_relayed() {

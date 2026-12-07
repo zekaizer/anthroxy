@@ -23,6 +23,7 @@ pub use dialect::{BodyRules, Dialect, HeaderRules, Target};
 pub use header_command::{
     HeaderCommand, HeaderCommandError, HeaderCommandStatus, HeaderRun, parse_output,
 };
+pub(crate) use headers::is_hop_by_hop;
 pub use headers::{
     DropReason, DroppedHeader, ForcedHeaders, HeaderSource, SecretView, SentHeader,
     X_ROUTER_BACKEND, X_ROUTER_MODEL, X_ROUTER_UPSTREAM_MODEL, dropped_headers, header_value,

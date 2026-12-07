@@ -2,24 +2,23 @@
 //! takes its route, the two model lists gain the configured models, and
 //! everything else is relayed to the host as it came.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Extension;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::response::Response;
 use http::Method;
 use http::header::UPGRADE;
 
 use super::proxy;
-use crate::activity::Source;
 use crate::anthropic;
 use crate::intercept::augment::{self, Row};
-use crate::intercept::forward::{self, Rewrite};
+use crate::intercept::forward;
 use crate::intercept::{API_HOST, APP_HOST, Intercepted};
 use crate::server::{AppState, RequestId, RouterError, Snapshot};
 use crate::text::short;
+use crate::upstream::Transport;
 
 pub async fn handle(
     State(app): State<AppState>,
@@ -39,7 +38,7 @@ pub async fn handle(
 
 async fn serve(
     app: &AppState,
-    snapshot: &Snapshot,
+    snapshot: &Arc<Snapshot>,
     host: &'static str,
     request_id: &RequestId,
     request: Request,
@@ -65,20 +64,14 @@ async fn serve(
             .and_then(|peek| peek.model)
             .is_some_and(|model| snapshot.registry.lookup(&model).is_some())
     {
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|info| info.0.to_string());
-        let exchange = app.activity.begin(
-            request_id.as_str(),
-            Source::Client,
-            peer,
-            parts.method.as_str(),
-            path,
-            app.cut_signal(),
-        );
         let request = Request::from_parts(parts, Body::from(body));
-        return Ok(proxy::serve(snapshot, request_id, request, exchange, app.body_timeout).await);
+        return Ok(proxy::proxy(
+            State(app.clone()),
+            Extension(snapshot.clone()),
+            request_id.clone(),
+            request,
+        )
+        .await);
     }
 
     let list: Option<augment::Augment> = match (host, &parts.method) {
@@ -88,14 +81,9 @@ async fn serve(
     };
     let rewrite = list.map(|list| {
         let rows = Row::from_models(&snapshot.config.models);
-        Box::new(move |body: &[u8]| list(body, &rows)) as Rewrite
+        move |body: &[u8]| list(body, &rows)
     });
-    let Some(client) = &snapshot.forward else {
-        return Err(RouterError::Forward {
-            host: host.to_owned(),
-            detail: "[intercept] was removed from the configuration; restart the router".to_owned(),
-        });
-    };
+    let client = snapshot.upstream.http(Transport::default());
     let origin = crate::intercept::origin(snapshot.config.intercept.as_ref(), host);
     forward::send(client, host, &origin, parts, body, rewrite).await
 }
