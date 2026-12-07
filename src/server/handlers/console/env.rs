@@ -52,6 +52,7 @@ pub async fn env(
     }
     live(&json!({
         "base_url": base_url,
+        "launcher": client_env::launcher(app.config_path().as_deref(), false),
         "viewer": viewer.to_string(),
         "max_context_tokens": max_context,
         "sh": client_env::render(&vars, EnvFormat::Sh, false),

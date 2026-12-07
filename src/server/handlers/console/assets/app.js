@@ -2168,15 +2168,21 @@ function interceptSetup(data, status, failed) {
   }
 
   const apiTerminated = seen.connections.terminated["api.anthropic.com"] || 0;
+  // Both ways in stay on the page once one worked: the launcher is how a
+  // further session is started without the settings.
+  const launcher = [
+    h("p", { class: "note" }, "One session at a time, without touching settings; it checks the listener and the CA first, and whatever follows goes to claude:"),
+    snippet(data.launcher),
+  ];
   const claudeCode = apiTerminated
     ? setupStep("done", "Claude Code",
-      h("p", { class: "note" }, `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com terminated here since the router started; a session with the settings below is one of them.`))
+      h("p", { class: "note" }, `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com terminated here since the router started.`),
+      launcher)
     : setupStep("todo", "Point Claude Code at it",
-      h("p", { class: "note" }, "In ", h("code", null, "~/.claude/settings.json"),
-        " on this machine (for a desktop app's SSH session, on that remote machine). Sessions started afterwards use it:"),
-      snippet(JSON.stringify({ env: data.env }, null, 2)),
-      h("p", { class: "note" }, "Or, without touching settings, one session at a time:"),
-      snippet("anthroxy claude --intercept"));
+      launcher,
+      h("p", { class: "note" }, "Or for every session, in ", h("code", null, "~/.claude/settings.json"),
+        " on this machine (for a desktop app's SSH session, on that remote machine):"),
+      snippet(JSON.stringify({ env: data.env }, null, 2)));
 
   const model = status.models[0] ? status.models[0].id : "<id>";
   const routed = seen.requests.routed
@@ -2407,6 +2413,8 @@ async function loadEnv(box) {
   replace(box,
     h("div", { class: "controls" }, switcher),
     shown,
+    h("p", { class: "note" }, "Or, on the router's machine, start Claude Code with them once the router answers; whatever follows goes to claude:"),
+    snippet(env.launcher),
     h("p", { class: "note" }, `Base URL ${env.base_url}; this browser is ${env.viewer}. `,
       env.max_context_tokens
         ? ["CLAUDE_CODE_MAX_CONTEXT_TOKENS is the smallest context window the last probe found among configured models."]

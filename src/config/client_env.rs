@@ -37,6 +37,18 @@ pub fn base_url(config: &Config, host: &str) -> String {
     format!("http://{host}:{}", config.server.listen.port())
 }
 
+/// The `anthroxy claude` command line for the router reading `config_path`:
+/// `--config` only when that is not the default file, quoted for a POSIX
+/// shell.
+pub fn launcher(config_path: Option<&std::path::Path>, intercept: bool) -> String {
+    let config = config_path
+        .filter(|path| *path != super::default_path())
+        .map(|path| format!(" --config {}", sh_quote(&path.display().to_string())))
+        .unwrap_or_default();
+    let mode = if intercept { " --intercept" } else { "" };
+    format!("anthroxy{config} claude{mode}")
+}
+
 /// Every variable [`vars`] can set: what a session meant for the
 /// intercepting listener must not inherit.
 pub const GATEWAY_NAMES: [&str; 5] = [
@@ -205,6 +217,19 @@ mod tests {
         assert_eq!(proxy("[::]:8788"), "http://localhost:8788");
         assert_eq!(proxy("192.168.1.21:8788"), "http://192.168.1.21:8788");
         assert_eq!(proxy("[::1]:8788"), "http://[::1]:8788");
+    }
+
+    #[test]
+    fn the_launcher_names_a_file_only_off_the_default_and_quotes_it() {
+        assert_eq!(launcher(None, false), "anthroxy claude");
+        assert_eq!(
+            launcher(Some(&super::super::default_path()), true),
+            "anthroxy claude --intercept"
+        );
+        assert_eq!(
+            launcher(Some(std::path::Path::new("/srv/it's here/a.toml")), false),
+            r"anthroxy --config '/srv/it'\''s here/a.toml' claude"
+        );
     }
 
     #[test]

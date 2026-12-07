@@ -1021,3 +1021,33 @@ async fn a_peer_outside_the_allow_list_is_refused_until_a_reload_lets_it_in() {
         "let in on the next connection"
     );
 }
+
+#[tokio::test]
+async fn the_console_gives_the_launcher_for_each_way_in() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let launcher = |body: &Value| body["launcher"].as_str().unwrap().to_owned();
+
+    let env: Value = console(&router, "/api/env").await.json().await.unwrap();
+    let intercept: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        launcher(&env),
+        "anthroxy claude",
+        "built in memory: no file to name"
+    );
+    assert_eq!(launcher(&intercept), "anthroxy claude --intercept");
+
+    router.reload.set_loader(
+        "/etc/anthroxy/router.toml".into(),
+        std::sync::Arc::new(|| anyhow::bail!("not read here")),
+    );
+    let env: Value = console(&router, "/api/env").await.json().await.unwrap();
+    assert_eq!(
+        launcher(&env),
+        "anthroxy --config '/etc/anthroxy/router.toml' claude"
+    );
+}

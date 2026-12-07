@@ -53,6 +53,7 @@ pub async fn intercept(
         "leaves": runtime.authority.leaves(),
         "seen": runtime.monitor.seen(),
         "env": env,
+        "launcher": client_env::launcher(app.config_path().as_deref(), true),
     }))
 }
 
