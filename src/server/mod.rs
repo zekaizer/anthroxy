@@ -7,9 +7,9 @@ mod error;
 mod handlers;
 mod ping;
 pub mod relay;
-mod request_id;
+pub(crate) mod request_id;
 mod routes;
-mod shutdown;
+pub(crate) mod shutdown;
 mod state;
 
 use std::net::SocketAddr;
@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 
 use crate::config::Config;
 
+pub(crate) use accept::keepalive;
 pub use auth::ClientToken;
 pub use error::RouterError;
 pub use request_id::RequestId;
@@ -53,6 +54,8 @@ pub enum ServerBuildError {
         #[source]
         source: std::io::Error,
     },
+    #[error("intercept: {0}")]
+    Intercept(#[from] crate::intercept::ca::CaError),
     #[error("cannot listen on {addr}: {source}")]
     Listen {
         addr: SocketAddr,
@@ -77,6 +80,12 @@ pub struct Server {
     listener: TcpListener,
     app: Router,
     state: AppState,
+    /// The intercepting listener, its CA and the CA's directory.
+    intercept: Option<(
+        TcpListener,
+        crate::intercept::ca::Authority,
+        std::path::PathBuf,
+    )>,
     head_timeout: std::time::Duration,
     max_connections: usize,
 }
@@ -86,17 +95,28 @@ impl Server {
     pub async fn bind(config: &Config) -> Result<Self, ServerBuildError> {
         let listen = config.server.listen;
         let state = AppState::new(Snapshot::from_config(config)?, listen);
-        let listener =
-            TcpListener::bind(listen)
+        let bind = |addr: SocketAddr| async move {
+            TcpListener::bind(addr)
                 .await
-                .map_err(|source| ServerBuildError::Listen {
-                    addr: listen,
-                    source,
-                })?;
+                .map_err(|source| ServerBuildError::Listen { addr, source })
+        };
+        let intercept = match &config.intercept {
+            Some(intercept) => {
+                let authority = crate::intercept::ca::Authority::load(&intercept.ca_dir)?;
+                Some((
+                    bind(intercept.listen).await?,
+                    authority,
+                    intercept.ca_dir.clone(),
+                ))
+            }
+            None => None,
+        };
+        let listener = bind(listen).await?;
         Ok(Self {
             listener,
             app: routes::build(state.clone()),
             state,
+            intercept,
             head_timeout: HEAD_TIMEOUT,
             max_connections: MAX_CONNECTIONS,
         })
@@ -127,6 +147,15 @@ impl Server {
             .expect("bound listener has an address")
     }
 
+    /// The address the intercepting listener is bound to, when there is one.
+    pub fn intercept_addr(&self) -> Option<SocketAddr> {
+        self.intercept.as_ref().map(|(listener, ..)| {
+            listener
+                .local_addr()
+                .expect("bound listener has an address")
+        })
+    }
+
     /// Handle for reloading and for reading the current snapshot.
     pub fn state(&self) -> AppState {
         self.state.clone()
@@ -143,19 +172,65 @@ impl Server {
         grace: std::time::Duration,
     ) {
         let pruner = tokio::spawn(prune_loop(self.state.clone()));
-        let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
-        let drained = accept::serve(
+        let (stopping, stopped) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            shutdown.await;
+            stopping.send_replace(true);
+        });
+        let until_stop = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
+            let _ = stopped.wait_for(|stop| *stop).await;
+        };
+        let intercept = match self.intercept {
+            Some((listener, authority, ca_dir)) => {
+                let state = self.state.clone();
+                let context = crate::intercept::listener::Context {
+                    authority,
+                    switch: crate::intercept::switch::Switch::new(ca_dir),
+                    app: routes::build_intercept(self.state.clone()),
+                    tunnel_to: Box::new(move |host| {
+                        let origin = crate::intercept::origin(
+                            state.snapshot().config.intercept.as_ref(),
+                            host,
+                        );
+                        reqwest::Url::parse(&origin)
+                            .ok()
+                            .and_then(|url| {
+                                Some(format!(
+                                    "{}:{}",
+                                    url.host_str()?,
+                                    url.port_or_known_default()?
+                                ))
+                            })
+                            .unwrap_or_else(|| format!("{host}:443"))
+                    }),
+                    head_timeout: self.head_timeout,
+                };
+                Some(crate::intercept::listener::serve(
+                    listener,
+                    std::sync::Arc::new(context),
+                    self.max_connections,
+                    stopped.clone(),
+                ))
+            }
+            None => None,
+        };
+        let main = accept::serve(
             self.listener,
             self.app,
             self.head_timeout,
             self.max_connections,
-            async move {
-                shutdown.await;
-                let _ = stopping.send(());
-            },
+            until_stop(stopped.clone()),
         );
+        let drained = async move {
+            match intercept {
+                Some(intercept) => {
+                    tokio::join!(main, intercept);
+                }
+                None => main.await,
+            }
+        };
         let deadline = async move {
-            let _ = stopped.await;
+            until_stop(stopped).await;
             tokio::time::sleep(grace).await;
         };
         tokio::pin!(drained);

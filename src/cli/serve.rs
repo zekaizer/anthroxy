@@ -48,6 +48,7 @@ pub async fn run(cli: &Cli, args: &ServeArgs, style: &Style) -> anyhow::Result<(
 
     let server = Server::bind(&config).await?;
     let addr = server.local_addr();
+    let intercept = server.intercept_addr();
     let state = server.state();
     state.set_loader(path.clone(), loader(cli.clone(), args.clone(), &config));
     // Before the banner: until this handler exists SIGHUP terminates the
@@ -57,6 +58,10 @@ pub async fn run(cli: &Cli, args: &ServeArgs, style: &Style) -> anyhow::Result<(
     print_banner(&state.snapshot(), &path, addr, style);
     crate::upstream::network::log(&config);
     tracing::info!(%addr, config = %path.display(), "anthroxy listening");
+    if let (Some(addr), Some(settings)) = (intercept, &config.intercept) {
+        let on = crate::intercept::switch::is_on(&settings.ca_dir);
+        tracing::info!(%addr, ca_dir = %settings.ca_dir.display(), on, "intercepting CONNECT");
+    }
 
     // Kept for the whole run: a stop signalled while a restart drains wins,
     // and the process exits instead.

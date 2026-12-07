@@ -31,6 +31,10 @@ pub struct Snapshot {
     pub body_log: Option<BodyLog>,
     /// Set unless `stats.enabled = false`.
     pub stats: Option<StatsLog>,
+    /// Relays intercepted requests to their host; set when `[intercept]` is.
+    /// No total timeout: a relayed answer may stream for as long as the
+    /// host sends it.
+    pub forward: Option<reqwest::Client>,
 }
 
 impl Snapshot {
@@ -60,6 +64,19 @@ impl Snapshot {
             ),
             false => None,
         };
+        let forward = match config.intercept {
+            Some(_) => Some(
+                crate::upstream::HttpClients::build(
+                    &config.upstream,
+                    &config.backends,
+                    None,
+                    [crate::upstream::Transport::default()],
+                )?
+                .get(crate::upstream::Transport::default())
+                .clone(),
+            ),
+            None => None,
+        };
         let live = registry
             .live_backends()
             .into_iter()
@@ -74,6 +91,7 @@ impl Snapshot {
             max_body_bytes: config.server.max_body_bytes,
             body_log,
             stats,
+            forward,
         })
     }
 }
@@ -85,6 +103,9 @@ pub struct ReloadReport {
     pub models: usize,
     /// The new file names a different `server.listen`; that needs a restart.
     pub listen_changed: bool,
+    /// The new file adds, removes or moves the intercepting listener or its
+    /// CA directory; that needs a restart.
+    pub intercept_changed: bool,
 }
 
 /// Produces the configuration a reload applies, with the settings in it
@@ -129,6 +150,14 @@ pub struct ReloadEvent {
     pub outcome: ReloadOutcome,
 }
 
+/// What of `[intercept]` a reload cannot change.
+fn installed_intercept(config: &Config) -> Option<(SocketAddr, PathBuf)> {
+    config
+        .intercept
+        .as_ref()
+        .map(|intercept| (intercept.listen, intercept.ca_dir.clone()))
+}
+
 /// Reload events kept for the console.
 const RELOAD_HISTORY: usize = 20;
 
@@ -138,6 +167,9 @@ pub struct AppState {
     current: Arc<RwLock<Arc<Snapshot>>>,
     /// Address the process bound at startup; a reload cannot change it.
     listen: SocketAddr,
+    /// The intercepting listener and CA directory installed at startup; a
+    /// reload cannot change them.
+    intercept: Option<(SocketAddr, PathBuf)>,
     /// Reported as `created_at` of every model.
     pub started_at: jiff::Timestamp,
     /// The file a reload reads, and how.
@@ -170,9 +202,11 @@ impl AppState {
                 restart_needed: Vec::new(),
             },
         };
+        let intercept = installed_intercept(&snapshot.config);
         Self {
             current: Arc::new(RwLock::new(Arc::new(snapshot))),
             listen,
+            intercept,
             started_at: jiff::Timestamp::now(),
             source: Arc::new(RwLock::new(None)),
             reloads: Arc::new(Mutex::new(VecDeque::from([startup]))),
@@ -302,6 +336,9 @@ impl AppState {
         });
         match applied {
             Ok((report, mut restart_needed)) => {
+                if report.intercept_changed {
+                    restart_needed.insert(0, "[intercept] listen or ca_dir".to_owned());
+                }
                 if report.listen_changed {
                     restart_needed.insert(0, "server.listen".to_owned());
                 }
@@ -375,6 +412,7 @@ impl AppState {
             backends: snapshot.registry.backends().len(),
             models: snapshot.registry.routes().len(),
             listen_changed: config.server.listen != self.listen,
+            intercept_changed: installed_intercept(config) != self.intercept,
         };
         *self
             .current

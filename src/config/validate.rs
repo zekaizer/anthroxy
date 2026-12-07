@@ -221,6 +221,25 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
     }
 
+    if let Some(intercept) = &config.intercept {
+        if !intercept.listen.ip().is_loopback() {
+            problems.push(format!(
+                "intercept.listen: {} must be a loopback address; the listener has no authentication",
+                intercept.listen
+            ));
+        }
+        for (host, url) in &intercept.origins {
+            let field = format!("intercept.origins.{}", short(host));
+            if !crate::intercept::HOSTS.contains(&host.as_str()) {
+                problems.push(format!(
+                    "{field}: not an intercepted host; use {}",
+                    crate::intercept::HOSTS.join(", ")
+                ));
+            }
+            check_url(&field, url, &mut problems);
+        }
+    }
+
     check_proxies_per_origin(config, &mut problems);
 
     let mut seen = HashSet::new();

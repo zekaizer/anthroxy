@@ -7,7 +7,7 @@ use axum::middleware;
 use axum::response::Response;
 use axum::routing::{delete, get, head, post};
 
-use super::handlers::{console, health, models, proxy};
+use super::handlers::{console, health, intercept, models, proxy};
 use super::{AppState, RequestId, RouterError, auth, request_id, shutdown};
 
 /// The console sends small JSON documents only.
@@ -60,6 +60,23 @@ pub fn build(state: AppState) -> Router {
         // the one reply that would not be an Anthropic error document.
         .method_not_allowed_fallback(not_found)
         // The proxy enforces `server.max_body_bytes` itself with a shaped 413.
+        .layer(DefaultBodyLimit::disable())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            shutdown::cut_on_stop,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            request_id::assign,
+        ))
+        .with_state(state)
+}
+
+/// Inside an intercepted connection every request goes to one handler,
+/// which tells them apart by host, method and path.
+pub fn build_intercept(state: AppState) -> Router {
+    Router::new()
+        .fallback(intercept::handle)
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(
             state.clone(),

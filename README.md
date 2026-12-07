@@ -146,8 +146,9 @@ See [The web console](docs/console.md).
 | `credential [BACKEND…] [--as-service] [--reveal]` | Run each backend's credential command the way the router runs it and report what came back. Exit 1 on any problem. |
 | `models` | The model table: id, backend, upstream name, picker label, aliases. |
 | `init [--force] [--stdout]` | Write (or print) a commented configuration with a fresh random token. |
-| `env [--host H] [--format sh\|powershell\|json]` | Variables for Claude Code. |
+| `env [--host H \| --intercept] [--format sh\|powershell\|json]` | Variables for Claude Code. |
 | `service install [--print] \| reload \| uninstall \| status` | systemd user service on Linux and WSL2. |
+| `intercept init \| on \| off \| status` | The intercepting listener's CA and kill switch; `env --intercept` prints its variables. |
 
 Global options: `--config PATH`, `--log-level FILTER`, `--log-format text|json`.
 
@@ -179,6 +180,8 @@ covers logs, credential problems and recording the exact bytes of an exchange.
 - [Running and debugging](docs/operating.md) — the service unit, logs,
   credential debugging, body capture.
 - [Translation](docs/translation.md) — how an OpenAI backend is served.
+- [Intercepting](docs/intercept.md) — the router as Claude Code's HTTPS proxy,
+  for desktop app sessions that keep the subscription and add local models.
 - [Decisions](docs/adr/) — why the router is built the way it is.
 
 ## Development

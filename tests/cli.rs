@@ -621,6 +621,121 @@ fn env_prints_shell_exports_and_json() {
         ));
 }
 
+/// A configuration intercepting on `127.0.0.1:18788` with its CA under `dir`.
+fn intercept_config(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let ca = dir.join("intercept");
+    let extra = format!(
+        "[intercept]\nlisten = \"127.0.0.1:18788\"\nca_dir = {}\n",
+        toml::Value::String(ca.display().to_string())
+    );
+    (write_config(dir, &extra), ca)
+}
+
+#[test]
+fn intercept_init_creates_the_ca_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, ca) = intercept_config(dir.path());
+    let path = path.to_str().unwrap();
+    bin()
+        .args(["--config", path, "intercept", "init"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ca.pem"))
+        .stdout(predicate::str::contains("anthroxy env --intercept"));
+    assert!(ca.join("ca.pem").exists() && ca.join("ca.key").exists());
+    bin()
+        .args(["--config", path, "intercept", "init"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+}
+
+#[test]
+fn intercept_off_and_on_flip_the_switch_status_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, ca) = intercept_config(dir.path());
+    let path = path.to_str().unwrap();
+    bin()
+        .args(["--config", path, "intercept", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("127.0.0.1:18788"))
+        .stdout(predicate::str::contains("no CA"));
+    bin()
+        .args(["--config", path, "intercept", "off"])
+        .assert()
+        .success();
+    assert!(ca.join("tunnel").exists());
+    bin()
+        .args(["--config", path, "intercept", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("off"));
+    bin()
+        .args(["--config", path, "intercept", "on"])
+        .assert()
+        .success();
+    assert!(!ca.join("tunnel").exists());
+}
+
+#[test]
+fn check_reports_a_missing_intercept_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = intercept_config(dir.path());
+    let path = path.to_str().unwrap();
+    bin()
+        .args(["--config", path, "check", "--no-probe"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("anthroxy intercept init"));
+    bin()
+        .args(["--config", path, "intercept", "init"])
+        .assert()
+        .success();
+    bin()
+        .args(["--config", path, "check", "--no-probe"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn intercept_needs_its_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), "");
+    bin()
+        .args(["--config", path.to_str().unwrap(), "intercept", "init"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("[intercept]"));
+}
+
+#[test]
+fn env_intercept_prints_the_proxy_and_the_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, ca) = intercept_config(dir.path());
+    let out = bin()
+        .args([
+            "--config",
+            path.to_str().unwrap(),
+            "env",
+            "--intercept",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["env"]["HTTPS_PROXY"], "http://127.0.0.1:18788");
+    assert_eq!(
+        json["env"]["NODE_EXTRA_CA_CERTS"],
+        ca.join("ca.pem").display().to_string()
+    );
+    assert!(json["env"].get("ANTHROPIC_BASE_URL").is_none(), "{json}");
+}
+
 #[test]
 fn service_install_print_renders_a_unit_anywhere() {
     let dir = tempfile::tempdir().unwrap();

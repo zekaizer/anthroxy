@@ -56,6 +56,40 @@ pub fn vars(
     Ok(vars)
 }
 
+/// `HTTPS_PROXY` at the intercepting listener and `NODE_EXTRA_CA_CERTS` at
+/// its CA; `None` without `[intercept]`.
+pub fn intercept_vars(config: &Config) -> Option<Vec<(&'static str, String)>> {
+    let intercept = config.intercept.as_ref()?;
+    Some(vec![
+        ("HTTPS_PROXY", format!("http://{}", intercept.listen)),
+        (
+            "NODE_EXTRA_CA_CERTS",
+            intercept
+                .ca_dir
+                .join(crate::intercept::ca::CERT_FILE)
+                .display()
+                .to_string(),
+        ),
+    ])
+}
+
+/// [`render`] for [`intercept_vars`].
+pub fn render_intercept(vars: &[(&str, String)], format: EnvFormat) -> String {
+    match format {
+        EnvFormat::Sh => {
+            let mut out =
+                String::from("# Send Claude Code through anthroxy's intercepting listener\n");
+            for (name, value) in vars {
+                out.push_str(&format!("export {name}={}\n", sh_quote(value)));
+            }
+            out.push_str("# A desktop app's SSH session reads these from the remote\n");
+            out.push_str("# ~/.claude/settings.json: use --format json there.\n");
+            out
+        }
+        _ => render(vars, format, false),
+    }
+}
+
 /// `wsl_localhost` adds the note that the Windows host needs the
 /// distribution's address; only the shell format carries notes.
 pub fn render(vars: &[(&str, String)], format: EnvFormat, wsl_localhost: bool) -> String {

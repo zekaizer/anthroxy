@@ -168,6 +168,45 @@ async fn reload_reports_a_changed_listen_address() {
 }
 
 #[tokio::test]
+async fn reload_reports_a_changed_intercept_listener() {
+    let upstream = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    anthroxy::intercept::ca::init(ca.path()).unwrap();
+    let with = |listen: &str| {
+        config_with_backend(
+            &upstream.url(),
+            &format!(
+                "[intercept]\nlisten = \"{listen}\"\nca_dir = \"{}\"\n",
+                ca.path().display()
+            ),
+        )
+    };
+    let router = TestRouter::start(&with("127.0.0.1:0")).await;
+    assert!(
+        !router
+            .reload
+            .apply(&parse(&with("127.0.0.1:0")))
+            .unwrap()
+            .intercept_changed
+    );
+    assert!(
+        router
+            .reload
+            .apply(&parse(&with("127.0.0.1:9")))
+            .unwrap()
+            .intercept_changed
+    );
+    let without = config_with_backend(&upstream.url(), "");
+    assert!(
+        router
+            .reload
+            .apply(&parse(&without))
+            .unwrap()
+            .intercept_changed
+    );
+}
+
+#[tokio::test]
 async fn reload_runs_the_loader_and_keeps_a_history() {
     let upstream = MockUpstream::start(echo).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;

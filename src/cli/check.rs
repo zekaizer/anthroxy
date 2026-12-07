@@ -76,6 +76,12 @@ pub async fn run(cli: &Cli, args: &CheckArgs, style: &Style) -> anyhow::Result<(
         println!("{} server.token: {error}", style.err_mark());
         problems += 1;
     }
+    if let Some(intercept) = &config.intercept
+        && let Err(error) = crate::intercept::ca::Authority::load(&intercept.ca_dir)
+    {
+        println!("{} intercept: {error}", style.err_mark());
+        problems += 1;
+    }
 
     let registry = match Registry::from_config(&config) {
         Ok(registry) => registry,

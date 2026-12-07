@@ -1707,3 +1707,61 @@ fn the_view_of_a_backend_that_emulates_nothing_is_what_it_was() {
     assert_eq!(backend["emulate"], serde_json::Value::Null);
     assert_eq!(view["models"][0]["emulate"], serde_json::Value::Null);
 }
+
+#[test]
+fn intercept_is_off_unless_its_table_is_present() {
+    assert!(parse(MINIMAL).unwrap().intercept.is_none());
+    let c = parse(&format!("{MINIMAL}\n[intercept]\n")).unwrap();
+    let intercept = c.intercept.unwrap();
+    assert_eq!(intercept.listen, "127.0.0.1:8788".parse().unwrap());
+    assert!(intercept.ca_dir.ends_with("anthroxy/intercept"));
+    assert!(intercept.origins.is_empty());
+}
+
+#[test]
+fn intercept_ca_dir_expands_the_home_directory() {
+    let c = parse(&format!("{MINIMAL}\n[intercept]\nca_dir = \"~/ca\"\n")).unwrap();
+    let home = dirs::home_dir().unwrap();
+    assert_eq!(c.intercept.unwrap().ca_dir, home.join("ca"));
+}
+
+#[test]
+fn intercept_listen_must_be_loopback() {
+    let p = problems(&format!(
+        "{MINIMAL}\n[intercept]\nlisten = \"0.0.0.0:8788\"\n"
+    ));
+    assert!(
+        p.iter()
+            .any(|p| p.starts_with("intercept.listen:") && p.contains("loopback")),
+        "{p:?}"
+    );
+    parse(&format!(
+        "{MINIMAL}\n[intercept]\nlisten = \"[::1]:8788\"\n"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn intercept_origins_name_an_intercepted_host_and_an_origin() {
+    let p = problems(&format!(
+        "{MINIMAL}\n[intercept.origins]\n\"example.com\" = \"http://127.0.0.1:1\"\n\"claude.ai\" = \"ftp://x\"\n"
+    ));
+    assert!(
+        p.iter().any(|p| p.contains("intercept.origins.example.com")
+            && p.contains("api.anthropic.com, claude.ai")),
+        "{p:?}"
+    );
+    assert!(
+        p.iter()
+            .any(|p| p.starts_with("intercept.origins.claude.ai:") && p.contains("http")),
+        "{p:?}"
+    );
+    let c = parse(&format!(
+        "{MINIMAL}\n[intercept.origins]\n\"api.anthropic.com\" = \"http://127.0.0.1:9/\"\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        c.intercept.unwrap().origins["api.anthropic.com"],
+        "http://127.0.0.1:9"
+    );
+}

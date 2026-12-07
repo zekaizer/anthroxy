@@ -513,7 +513,7 @@ fn request_record(
     }
 }
 
-async fn read_body(body: Body, limit: usize) -> Result<Bytes, RouterError> {
+pub(crate) async fn read_body(body: Body, limit: usize) -> Result<Bytes, RouterError> {
     axum::body::to_bytes(body, limit).await.map_err(|error| {
         let boxed = error.into_inner();
         if boxed.downcast_ref::<LengthLimitError>().is_some() {

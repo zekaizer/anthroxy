@@ -38,8 +38,8 @@ pub use origin::origin;
 pub use preset::{BindProblem, Emulation, HeaderCase, HttpVersion, Preset, PresetLibrary};
 pub use schema::{
     BackendConfig, BackendKind, CommandOutput, Config, CredentialConfig, HeaderCommandConfig,
-    LogFormat, LoggingConfig, ModelConfig, RoutingConfig, ServerConfig, StatsConfig,
-    UpstreamConfig, V1Auth,
+    InterceptConfig, LogFormat, LoggingConfig, ModelConfig, RoutingConfig, ServerConfig,
+    StatsConfig, UpstreamConfig, V1Auth,
 };
 pub use set_fields::{FieldError, SetFields};
 pub use template::{Template, TemplateError};
@@ -181,6 +181,14 @@ fn normalize(config: &mut Config) {
         expand_home(file);
     }
     expand_home(&mut config.stats.dir);
+    if let Some(intercept) = &mut config.intercept {
+        expand_home(&mut intercept.ca_dir);
+        for url in intercept.origins.values_mut() {
+            while url.ends_with('/') {
+                url.pop();
+            }
+        }
+    }
 }
 
 fn expand_home(path: &mut PathBuf) {

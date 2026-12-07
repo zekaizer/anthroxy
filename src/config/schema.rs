@@ -31,6 +31,9 @@ pub struct Config {
     pub routing: RoutingConfig,
     #[serde(default)]
     pub stats: StatsConfig,
+    /// The intercepting listener (ADR-0023); absent turns it off.
+    #[serde(default)]
+    pub intercept: Option<InterceptConfig>,
     /// The presets `emulate` may name. Not a key of the file: the built-in
     /// ones and, for a file loaded from disk, `presets/` beside it.
     #[serde(skip)]
@@ -130,6 +133,35 @@ impl Default for StatsConfig {
             dir: Self::default_dir(),
             retention: Duration::from_secs(90 * 24 * 3600),
         }
+    }
+}
+
+/// The intercepting listener (ADR-0023).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InterceptConfig {
+    /// Where `CONNECT` is accepted. Loopback only.
+    #[serde(default = "InterceptConfig::default_listen")]
+    pub listen: SocketAddr,
+    /// Holds the CA `anthroxy intercept init` creates and the `tunnel` file.
+    #[serde(default = "InterceptConfig::default_ca_dir")]
+    pub ca_dir: PathBuf,
+    /// An origin to reach in place of an intercepted host, by host name.
+    #[serde(default)]
+    pub origins: BTreeMap<String, String>,
+}
+
+impl InterceptConfig {
+    pub fn default_listen() -> SocketAddr {
+        "127.0.0.1:8788".parse().expect("valid literal")
+    }
+
+    /// `$XDG_CONFIG_HOME/anthroxy/intercept`.
+    pub fn default_ca_dir() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("anthroxy")
+            .join("intercept")
     }
 }
 

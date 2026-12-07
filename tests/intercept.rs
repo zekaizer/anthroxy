@@ -1,0 +1,378 @@
+//! The intercepting listener (ADR-0023), with both intercepted hosts pointed
+//! at a mock origin through `intercept.origins`.
+
+mod support;
+
+use std::net::SocketAddr;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use support::mock_upstream::{Received, echo, json_response};
+use support::router::{config_with_backend, messages_body};
+use support::{MockUpstream, TestRouter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const SUBSCRIPTION: &str = "Bearer sk-ant-oat01-subscription";
+
+/// A router with a backend at `backend`, intercepting with a fresh CA in
+/// `ca_dir` and both hosts' origin at `origin`.
+async fn router(backend: &str, origin: &str, ca_dir: &Path) -> TestRouter {
+    anthroxy::intercept::ca::init(ca_dir).unwrap();
+    TestRouter::start(&config_with_backend(
+        backend,
+        &format!(
+            r#"
+[intercept]
+listen = "127.0.0.1:0"
+ca_dir = "{}"
+
+[intercept.origins]
+"api.anthropic.com" = "{origin}"
+"claude.ai" = "{origin}"
+"#,
+            ca_dir.display()
+        ),
+    ))
+    .await
+}
+
+/// A client sending everything through the intercepting listener and
+/// trusting its CA only.
+fn client(router: &TestRouter, ca_dir: &Path) -> reqwest::Client {
+    let pem = std::fs::read(ca_dir.join(anthroxy::intercept::ca::CERT_FILE)).unwrap();
+    reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{}", router.intercept.unwrap())).unwrap())
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .build()
+        .unwrap()
+}
+
+/// A TCP server that writes back what it reads, one connection at a time.
+async fn echo_server() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut read, mut write) = stream.split();
+                let _ = tokio::io::copy(&mut read, &mut write).await;
+            });
+        }
+    });
+    addr
+}
+
+/// Sends `CONNECT target` and returns the stream once the listener answered
+/// 200, or the status line it answered instead.
+async fn connect(proxy: SocketAddr, target: &str) -> Result<TcpStream, String> {
+    let mut stream = TcpStream::connect(proxy).await.unwrap();
+    stream
+        .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        if stream.read(&mut byte).await.unwrap() == 0 {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap();
+    match head.starts_with("HTTP/1.1 200") {
+        true => Ok(stream),
+        false => Err(head.lines().next().unwrap_or_default().to_owned()),
+    }
+}
+
+/// Writes `bytes` and reads as many back.
+async fn round_trip(stream: &mut TcpStream, bytes: &[u8]) -> Vec<u8> {
+    stream.write_all(bytes).await.unwrap();
+    let mut back = vec![0; bytes.len()];
+    stream.read_exact(&mut back).await.unwrap();
+    back
+}
+
+#[tokio::test]
+async fn a_configured_model_takes_its_route_and_the_subscription_stays_behind() {
+    let backend = MockUpstream::start(echo).await;
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+
+    let res = client(&router, ca.path())
+        .post("https://api.anthropic.com/v1/messages?beta=true")
+        .header("authorization", SUBSCRIPTION)
+        .header("anthropic-version", "2023-06-01")
+        .json(&messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["x-anthroxy-backend"], "mock");
+    let sent = backend.last();
+    assert_eq!(sent.json()["model"], "mock-fast-v1");
+    assert_eq!(
+        sent.header("authorization"),
+        Some("Bearer backend-secret-key"),
+        "the backend's credential, not the subscription"
+    );
+    assert!(origin.received().is_empty());
+}
+
+#[tokio::test]
+async fn any_other_model_reaches_the_origin_as_sent() {
+    let backend = MockUpstream::start(echo).await;
+    let origin = MockUpstream::start(|_: &Received| {
+        json_response(201, json!({"type": "message", "from": "origin"}))
+    })
+    .await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+    let body = messages_body("claude-opus-4-7");
+
+    let res = client(&router, ca.path())
+        .post("https://api.anthropic.com/v1/messages?beta=true")
+        .header("authorization", SUBSCRIPTION)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 201);
+    assert_eq!(res.json::<Value>().await.unwrap()["from"], "origin");
+    let sent = origin.last();
+    assert_eq!(sent.path_and_query, "/v1/messages?beta=true");
+    assert_eq!(sent.header("authorization"), Some(SUBSCRIPTION));
+    assert_eq!(sent.json(), body);
+    assert!(backend.received().is_empty());
+}
+
+#[tokio::test]
+async fn the_cli_bootstrap_lists_the_configured_models() {
+    let origin = MockUpstream::start(|_: &Received| {
+        json_response(
+            200,
+            json!({"additional_model_options": [], "client_data": {"k": 1}}),
+        )
+    })
+    .await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&origin.url(), &origin.url(), ca.path()).await;
+
+    let res = client(&router, ca.path())
+        .get("https://api.anthropic.com/api/claude_cli/bootstrap")
+        .header("authorization", SUBSCRIPTION)
+        .header("accept-encoding", "gzip, br")
+        .header("if-none-match", "\"v1\"")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 200);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["client_data"], json!({"k": 1}));
+    let options = body["additional_model_options"].as_array().unwrap();
+    assert_eq!(options[0]["model"], "fast");
+    assert_eq!(options[0]["name"], "Fast Mock");
+    assert_eq!(options[1]["model"], "smart");
+    let sent = origin.last();
+    assert_eq!(sent.header("accept-encoding"), Some("identity"));
+    assert_eq!(sent.header("if-none-match"), None);
+    assert_eq!(sent.header("authorization"), Some(SUBSCRIPTION));
+}
+
+#[tokio::test]
+async fn the_desktop_picker_lists_the_configured_models() {
+    let row =
+        json!({"id": "claude-opus", "name": "Opus", "short_name": "Opus", "description": "d"});
+    let origin = MockUpstream::start(move |_: &Received| {
+        json_response(
+            200,
+            json!({"model_selector_config": [{"id": "ccd", "models": [row]}]}),
+        )
+    })
+    .await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&origin.url(), &origin.url(), ca.path()).await;
+
+    let res = client(&router, ca.path())
+        .get("https://claude.ai/edge-api/bootstrap/org-1/app_start?statsig_hashing_algorithm=djb2")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 200);
+    let body: Value = res.json().await.unwrap();
+    let models = body["model_selector_config"][0]["models"]
+        .as_array()
+        .unwrap();
+    let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude-opus", "fast", "smart"]);
+    assert_eq!(models[1]["short_name"], "Fast Mock");
+    assert_eq!(
+        origin.last().path_and_query,
+        "/edge-api/bootstrap/org-1/app_start?statsig_hashing_algorithm=djb2"
+    );
+}
+
+#[tokio::test]
+async fn claude_ai_does_not_route_messages() {
+    let backend = MockUpstream::start(echo).await;
+    let origin = MockUpstream::start(|_: &Received| json_response(200, json!({"ok": true}))).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+
+    let res = client(&router, ca.path())
+        .post("https://claude.ai/v1/messages")
+        .json(&messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 200);
+    assert!(backend.received().is_empty());
+    assert_eq!(origin.last().path_and_query, "/v1/messages");
+}
+
+#[tokio::test]
+async fn an_upgrade_is_refused() {
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&origin.url(), &origin.url(), ca.path()).await;
+
+    let res = client(&router, ca.path())
+        .get("https://claude.ai/ws")
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 502);
+    assert!(origin.received().is_empty());
+}
+
+#[tokio::test]
+async fn other_targets_are_tunnelled() {
+    let echo = echo_server().await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+
+    let mut stream = connect(router.intercept.unwrap(), &echo.to_string())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        round_trip(&mut stream, b"\x16\x03\x01any bytes").await,
+        b"\x16\x03\x01any bytes"
+    );
+}
+
+#[tokio::test]
+async fn only_connect_is_accepted() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+
+    let res = reqwest::get(format!("http://{}/v1/messages", router.intercept.unwrap()))
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 405);
+}
+
+#[tokio::test]
+async fn the_tunnel_file_turns_interception_off_without_a_restart() {
+    let echo = echo_server().await;
+    let origin = format!("http://{echo}");
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&origin, &origin, ca.path()).await;
+    let proxy = router.intercept.unwrap();
+
+    anthroxy::intercept::switch::set(ca.path(), false).unwrap();
+    let mut stream = connect(proxy, "api.anthropic.com:443").await.unwrap();
+    assert_eq!(round_trip(&mut stream, b"raw").await, b"raw");
+
+    anthroxy::intercept::switch::set(ca.path(), true).unwrap();
+    let mut stream = connect(proxy, "api.anthropic.com:443").await.unwrap();
+    stream.write_all(b"not a client hello").await.unwrap();
+    let mut back = Vec::new();
+    let _ = stream.read_to_end(&mut back).await;
+    assert_ne!(back, b"not a client hello", "terminated again, not echoed");
+}
+
+#[tokio::test]
+async fn a_client_that_rejects_the_certificate_turns_its_host_into_a_tunnel() {
+    let echo = echo_server().await;
+    let origin = format!("http://{echo}");
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&origin, &origin, ca.path()).await;
+    let proxy = router.intercept.unwrap();
+    let distrusting = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{proxy}")).unwrap())
+        .build()
+        .unwrap();
+
+    distrusting
+        .get("https://api.anthropic.com/api/hello")
+        .send()
+        .await
+        .expect_err("the router's leaf is not trusted");
+
+    let mut stream = connect(proxy, "api.anthropic.com:443").await.unwrap();
+    assert_eq!(round_trip(&mut stream, b"raw").await, b"raw");
+    let mut stream = connect(proxy, "claude.ai:443").await.unwrap();
+    stream.write_all(b"not a client hello").await.unwrap();
+    let mut back = Vec::new();
+    let _ = stream.read_to_end(&mut back).await;
+    assert_ne!(
+        back, b"not a client hello",
+        "the other host is still terminated"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_ca_stops_the_router_from_starting() {
+    let ca = tempfile::tempdir().unwrap();
+    let text = config_with_backend(
+        "http://127.0.0.1:9",
+        &format!(
+            "[intercept]\nlisten = \"127.0.0.1:0\"\nca_dir = \"{}\"\n",
+            ca.path().display()
+        ),
+    );
+    let config = anthroxy::config::Config::parse(&text, |_| None).unwrap();
+
+    let error = anthroxy::server::Server::bind(&config).await.err().unwrap();
+
+    assert!(
+        error.to_string().contains("anthroxy intercept init"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_host_is_a_502_in_the_anthropic_format() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+
+    let res = client(&router, ca.path())
+        .get("https://api.anthropic.com/api/oauth/profile")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 502);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["type"], "error");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot reach api.anthropic.com"),
+        "{body}"
+    );
+}

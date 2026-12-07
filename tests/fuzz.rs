@@ -192,6 +192,35 @@ fn decoders_survive_arbitrary_documents() {
     }
 }
 
+/// The two model lists the intercepting listener rewrites (ADR-0023), with
+/// random values where the rewrite looks.
+#[test]
+fn the_model_list_rewrites_survive_arbitrary_answers() {
+    use anthroxy::intercept::augment::{self, Row};
+    let rows = [Row {
+        id: "m".to_owned(),
+        name: "M".to_owned(),
+        description: "d".to_owned(),
+    }];
+    let mut rng = Rng(0x2026_1207);
+    for _ in 0..10_000u32 {
+        let random = value(&mut rng, 3);
+        for text in [
+            random.clone(),
+            format!("{{\"additional_model_options\":{random}}}"),
+            format!("{{\"model_selector_config\":{random}}}"),
+            format!("{{\"model_selector_config\":[{{\"id\":\"ccd\",\"models\":{random}}}]}}"),
+            format!(
+                "{{\"model_selector_config\":[{{\"id\":{},\"models\":[{random}]}}]}}",
+                rng.pick(&ATOMS)
+            ),
+        ] {
+            let _ = augment::bootstrap(text.as_bytes(), &rows);
+            let _ = augment::app_start(text.as_bytes(), &rows);
+        }
+    }
+}
+
 #[test]
 fn a_stream_of_arbitrary_frames_translates() {
     let mut rng = Rng(0x1234_5678_9abc_def0);

@@ -72,6 +72,14 @@ networking is set to `mirrored`.
   without reading the journal; Tools → Probe runs credential commands and model
   lists inside the service process, which is where environment differences show;
   a request's detail opens its body recording.
+- **Intercepting.** At start the router logs `intercepting CONNECT` with the
+  listener, `ca_dir` and whether the switch is on. A routed request logs like
+  any other; a relayed one logs its `response headers sent` line in the same
+  `request` span and nothing else. `WARN` lines to look for: `the client
+  refused the intercept certificate; tunnelling this host until restart`
+  (restart once the client trusts `ca.pem` again) and `refused a protocol
+  upgrade`. `anthroxy intercept off` turns interception off without a restart;
+  see [Intercepting](intercept.md).
 - **Levels.** `--log-level debug` (or `trace`) applies to the router only. To
   see the HTTP client internals, name them:
   `--log-level "anthroxy=debug,hyper=debug,h2=debug"`.

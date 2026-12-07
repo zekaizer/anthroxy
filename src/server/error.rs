@@ -43,6 +43,12 @@ pub enum RouterError {
         cut(detail, 200)
     )]
     BadUpstreamResponse { backend: String, detail: String },
+    /// An intercepted request could not be relayed to its host (ADR-0023).
+    #[error("cannot reach {host}: {}", cut(detail, 300))]
+    Forward { host: String, detail: String },
+    /// An intercepted request asked for a protocol upgrade (ADR-0023).
+    #[error("the router does not relay protocol upgrades")]
+    Upgrade,
     /// A stop ran out of grace with this request in flight.
     #[error("the router is stopping; send the request again")]
     Stopping,
@@ -73,6 +79,8 @@ impl RouterError {
             | RouterError::NotOnOpenAi { .. } => ErrorType::NotFoundError,
             RouterError::Upstream(_)
             | RouterError::BadUpstreamResponse { .. }
+            | RouterError::Forward { .. }
+            | RouterError::Upgrade
             | RouterError::Stopping => ErrorType::ApiError,
         }
     }
@@ -81,9 +89,10 @@ impl RouterError {
     /// could not reach the backend" from a backend's own 500.
     pub fn status(&self) -> StatusCode {
         match self {
-            RouterError::Upstream(_) | RouterError::BadUpstreamResponse { .. } => {
-                StatusCode::BAD_GATEWAY
-            }
+            RouterError::Upstream(_)
+            | RouterError::BadUpstreamResponse { .. }
+            | RouterError::Forward { .. }
+            | RouterError::Upgrade => StatusCode::BAD_GATEWAY,
             RouterError::Stopping => StatusCode::SERVICE_UNAVAILABLE,
             RouterError::BodyTimeout(_) => StatusCode::REQUEST_TIMEOUT,
             other => other.error_type().status(),

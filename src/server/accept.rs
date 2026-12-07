@@ -83,7 +83,7 @@ pub async fn serve(
 /// FIN (a host asleep, a dropped link) frees its slot within minutes instead
 /// of holding it, its upstream connection and its snapshot for good.
 #[cfg(target_os = "linux")]
-fn keepalive(stream: &tokio::net::TcpStream) {
+pub(crate) fn keepalive(stream: &tokio::net::TcpStream) {
     use std::os::fd::AsRawFd;
     let fd = stream.as_raw_fd();
     let set = |level: libc::c_int, name: libc::c_int, value: libc::c_int| {
@@ -106,7 +106,7 @@ fn keepalive(stream: &tokio::net::TcpStream) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn keepalive(_stream: &tokio::net::TcpStream) {}
+pub(crate) fn keepalive(_stream: &tokio::net::TcpStream) {}
 
 /// A connection the peer abandoned is nothing to wait for; anything else,
 /// running out of file descriptors among them, gets a pause before the next

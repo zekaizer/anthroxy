@@ -1,0 +1,103 @@
+# Intercepting Claude Code and the desktop app
+
+Some Claude Code sessions cannot be pointed at the router with
+`ANTHROPIC_BASE_URL`: the desktop app starts its SSH Code sessions with that
+variable set to Anthropic and ignores what settings say. Such a session still
+honours an HTTPS proxy. With `[intercept]` the router is that proxy: the
+subscription keeps going to Anthropic as before, and a request for a
+`[[models]]` model takes its route instead. The decision and its limits are in
+ADR-0023.
+
+## Setting it up
+
+On the machine Claude Code runs on (for a desktop SSH session, the remote
+machine):
+
+```toml
+[intercept]
+listen = "127.0.0.1:8788"                # loopback only; the default
+# ca_dir = "~/.config/anthroxy/intercept" # the default
+```
+
+```sh
+anthroxy intercept init                  # ca.pem, and ca.key owner-only, in ca_dir
+systemctl --user restart anthroxy        # the listener is bound at start
+anthroxy env --intercept --format json   # HTTPS_PROXY and NODE_EXTRA_CA_CERTS
+```
+
+Put the printed `env` object in `~/.claude/settings.json`, or in a folder's
+`.claude/settings.local.json` for that folder only. Claude Code refuses these
+two variables from settings committed to a repository. Sessions started
+afterwards go through the router; a shell started by hand takes
+`anthroxy env --intercept` instead.
+
+The router reads `ca.key` at start and fails to start without it. It installs
+nothing in any trust store: Claude Code trusts the CA through
+`NODE_EXTRA_CA_CERTS` alone. The CA's name constraints permit
+`api.anthropic.com` and `claude.ai` only, so it cannot vouch for another host
+even where it is trusted.
+
+## What happens to a connection
+
+| `CONNECT` to | Inside it | Result |
+| --- | --- | --- |
+| `api.anthropic.com:443` | `POST /v1/messages` or `/v1/messages/count_tokens` naming a `[[models]]` id or alias | Routed like any request to the main listener: backend credential, translation, `emulate`, statistics, the console. |
+| | `GET /api/claude_cli/bootstrap` | Relayed, then `[[models]]` appended to `additional_model_options`. |
+| | anything else | Relayed to Anthropic unchanged, the client's credential included. |
+| `claude.ai:443` | `GET /edge-api/bootstrap/<org>/app_start` | Relayed, then `[[models]]` appended to the desktop picker's Code lists. |
+| | anything else | Relayed unchanged. |
+| any other host | — | A byte tunnel; the router does not read it. |
+
+- `routing.default_model` and live catalogues do not apply here: they would
+  take Anthropic's own models. An alias that equals an Anthropic model id does,
+  and takes that model away from the subscription.
+- The two lists are rewritten only when the answer is a 200 JSON object of the
+  shape expected; anything else passes through. An id already listed is not
+  added twice. Each row shows `display_name` (the id without one) and
+  `<backend> via anthroxy`.
+- Relayed requests are not in the statistics or the console. Errors the router
+  produces itself are Anthropic error documents: 502 when the host cannot be
+  reached or a request asks for a protocol upgrade.
+- Leaves are issued in memory for 30 days and replaced before they end.
+- Anything but `CONNECT` is answered 405.
+
+## Choosing a local model
+
+- In any session: `/model <id>`. Claude Code first sends the id a one-token
+  request, which the backend answers, then uses it.
+- In Claude Code's own picker: the rows from the bootstrap answer, from the
+  session after the one that fetched it (the list is cached).
+- In the desktop app's picker: rows appear only when the desktop app's own
+  traffic goes through the listener and its machine trusts `ca.pem`. Measured
+  on Windows 11: the app follows the system proxy setting, and trusts the
+  Local Machine Root store. The listener is loopback, so a desktop app on
+  another machine reaches it through a tunnel, for example
+  `ssh -N -L 8788:127.0.0.1:8788 dev` with the system proxy at
+  `https=127.0.0.1:8788`. Name the scheme: the listener answers plain HTTP
+  with 405, and Windows fetches certificate revocation lists over plain HTTP
+  through the same setting, so a proxy for every scheme fails certificate
+  checks across the machine. Every program that follows the system proxy then
+  sends its HTTPS through the router as well, tunnelled untouched except for
+  the two hosts.
+
+## The kill switch
+
+```sh
+anthroxy intercept off      # every host tunnelled, from the next CONNECT on
+anthroxy intercept on       # terminated again
+anthroxy intercept status   # listener, CA, switch
+```
+
+`off` creates a `tunnel` file in `ca_dir`, which every `CONNECT` checks; no
+restart and no change to Claude Code's settings. A client that aborts the
+handshake with a TLS alert, for example because it stopped trusting the CA,
+switches its host to a tunnel on its own until the router restarts, with a
+`WARN` saying so.
+
+The switch covers a fault inside the router, not a router that is down: with
+`HTTPS_PROXY` set and nothing listening, Claude Code cannot reach Anthropic.
+Keep the router running as a service, or remove the two variables.
+
+Commands Claude Code runs inherit `HTTPS_PROXY`. They are tunnelled untouched,
+except a request to one of the two hosts from a program that does not read
+`NODE_EXTRA_CA_CERTS`, which fails certificate verification.
