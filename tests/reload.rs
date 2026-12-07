@@ -195,6 +195,43 @@ async fn reload_reports_a_changed_intercept_listener() {
 }
 
 #[tokio::test]
+async fn a_restart_refuses_an_intercept_address_it_cannot_bind() {
+    let upstream = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    anthroxy::intercept::ca::init(ca.path()).unwrap();
+    let with = |listen: &str| {
+        config_with_backend(
+            &upstream.url(),
+            &format!(
+                "[intercept]\nlisten = \"{listen}\"\nca_dir = \"{}\"\n",
+                ca.path().display()
+            ),
+        )
+    };
+    let router = TestRouter::start(&with("127.0.0.1:0")).await;
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = taken.local_addr().unwrap().to_string();
+    let next = with(&taken);
+    router.reload.set_loader(
+        "test.toml".into(),
+        Arc::new(move || {
+            Ok(Loaded {
+                config: parse(&next),
+                restart_needed: Vec::new(),
+            })
+        }),
+    );
+
+    let state = router.reload.clone();
+    let gate = tokio::task::spawn_blocking(move || state.restart())
+        .await
+        .unwrap();
+
+    let error = gate.expect_err("the gate refuses an address in use");
+    assert!(error.contains(&taken), "{error}");
+}
+
+#[tokio::test]
 async fn reload_runs_the_loader_and_keeps_a_history() {
     let upstream = MockUpstream::start(echo).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;

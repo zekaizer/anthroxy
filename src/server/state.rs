@@ -163,6 +163,21 @@ impl Installed {
         }
         needed
     }
+
+    /// The addresses in `config` this process did not bind, which a restart
+    /// must be able to.
+    fn new_addresses(&self, config: &Config) -> Vec<SocketAddr> {
+        let installed_intercept = self.intercept.as_ref().map(|(listen, _)| *listen);
+        let intercept = config.intercept.as_ref().map(|intercept| intercept.listen);
+        let mut new = Vec::new();
+        if config.server.listen != self.listen {
+            new.push(config.server.listen);
+        }
+        if let Some(listen) = intercept.filter(|listen| Some(*listen) != installed_intercept) {
+            new.push(listen);
+        }
+        new
+    }
 }
 
 /// Reload events kept for the console.
@@ -242,8 +257,8 @@ impl AppState {
         }
     }
 
-    /// Asks for a restart once the file passes the gate: it reloads, and a
-    /// new `server.listen` can be bound. A refused restart leaves the router
+    /// Asks for a restart once the file passes the gate: it reloads, and
+    /// every new listen address can be bound. A refused restart leaves the router
     /// as the reload left it. Blocks like [`reload`](Self::reload); the
     /// process is restarted by whoever runs [`Server::serve`](super::Server),
     /// once it returns.
@@ -255,8 +270,7 @@ impl AppState {
         if let ReloadOutcome::Rejected { error } = &event.outcome {
             return Err(error.clone());
         }
-        let listen = self.snapshot().config.server.listen;
-        if listen != self.installed.listen {
+        for listen in self.installed.new_addresses(&self.snapshot().config) {
             std::net::TcpListener::bind(listen)
                 .map_err(|error| format!("cannot listen on {listen}: {error}"))?;
         }
