@@ -10,6 +10,9 @@ ADR-0023.
 
 ## Setting it up
 
+The console's Intercept tab walks through the same steps with the values to
+copy, marking each one done once the listener has seen it happen.
+
 On the machine Claude Code runs on (for a desktop SSH session, the remote
 machine):
 

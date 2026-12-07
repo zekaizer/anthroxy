@@ -2058,10 +2058,12 @@ function intercept(view) {
   let drawn = null;
   const load = async () => {
     const data = await api("/api/intercept");
+    // The guide names the configuration file and a model to try.
+    const status = state.status || await api("/api/status");
     const signature = JSON.stringify(data);
     if (signature === drawn) return;
     drawn = signature;
-    rerender(body, interceptContent(data, () => {
+    rerender(body, interceptContent(data, status, () => {
       drawn = null;
       return refresh();
     }));
@@ -2077,21 +2079,149 @@ const LIST_LABEL = {
   app_start: ["Desktop app's picker", "claude.ai/edge-api/bootstrap/…/app_start"],
 };
 
-function interceptContent(data, reload) {
-  if (!data.configured) {
-    return panel("Intercepting listener", null,
+/// One step of the setup guide: where it stands, what it is, and what to do.
+function setupStep(standing, title, ...content) {
+  const mark = {
+    done: () => badge("done", "ok"),
+    check: () => badge("check", "warn"),
+    todo: () => badge("to do"),
+    optional: () => kindBadge("optional"),
+    note: () => kindBadge("note"),
+  }[standing]();
+  return h("div", { class: "problem" }, mark, h("div", null, h("strong", null, title), content));
+}
+
+/// The guide before there is a listener: the table, the CA, a restart.
+function interceptAbsent(status) {
+  const file = status.config_path;
+  return panel("Setup", null,
+    h("p", { class: "note" },
+      "The intercepting listener lets Claude Code keep its subscription while a [[models]] model takes its route, ",
+      "and puts those models in Claude Code's and the desktop app's pickers. This router has none yet."),
+    setupStep("todo", "Add the listener to the configuration",
+      h("p", { class: "note" }, file ? ["In ", h("code", null, file), ":"] : "In the configuration file:"),
+      snippet([
+        "[intercept]",
+        'listen = "127.0.0.1:8788"        # this machine only',
+        '# listen = "0.0.0.0:8788"        # or the LAN too, with',
+        '# allow = ["192.168.1.0/24"]     # the machines it serves',
+      ].join("\n"))),
+    setupStep("todo", "Create its certificate authority",
+      h("p", { class: "note" }, "On this machine, once:"),
+      snippet(file ? `anthroxy --config ${file} intercept init` : "anthroxy intercept init")),
+    setupStep("todo", "Restart the router",
       h("p", { class: "note" },
-        "This router has no intercepting listener. Add an ", h("code", null, "[intercept]"),
-        " table, run ", h("code", null, "anthroxy intercept init"),
-        " and restart; docs/intercept.md says how Claude Code and the desktop app are pointed at it."));
-  }
+        "The listener is bound at start: Restart on the Overview tab, or ",
+        h("code", null, "systemctl --user restart anthroxy"),
+        ". This tab then walks through the rest.")));
+}
+
+/// A button that saves the CA's certificate, saying in `failed` when it cannot.
+function caDownload(failed) {
+  const button = h("button", { type: "button", class: "small" }, "Download ca.pem");
+  button.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/intercept/ca.pem", { raw: true });
+      const url = URL.createObjectURL(await res.blob());
+      const link = h("a", { href: url, download: "anthroxy-intercept-ca.pem", class: "offscreen" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (!(error instanceof SignedOut)) replace(failed, banner(`Could not download: ${error.message}`));
+    }
+  });
+  return button;
+}
+
+/// The guide with a listener: each step judged by what the listener saw.
+function interceptSetup(data, status, failed) {
   const seen = data.seen;
   const colon = data.listen.lastIndexOf(":");
   const port = data.listen.slice(colon + 1);
   const host = data.listen.slice(0, colon).replace(/^\[|\]$/g, "");
   const loopback = host === "::1" || host.startsWith("127.");
-  // Every interface: the address this page was opened on reaches it too.
-  const reachedAt = host === "0.0.0.0" || host === "::" ? location.hostname : host;
+  // Every interface: the address this page was opened on reaches it too,
+  // unless that is loopback, which another machine cannot use.
+  const page = location.hostname;
+  const pageLoopback = page === "localhost" || page === "[::1]" || page.startsWith("127.");
+  const reachedAt = host === "0.0.0.0" || host === "::"
+    ? (pageLoopback ? "<this machine's address>" : page)
+    : host;
+
+  const others = seen.peers.map((peer) => peer.ip).filter((ip) => ip !== "127.0.0.1" && ip !== "::1");
+  let listener;
+  if (!data.in_file) {
+    listener = setupStep("check", "Listener",
+      h("p", { class: "note" }, "[intercept] is gone from the configuration file. The listener runs until the router restarts; put the table back to keep it."));
+  } else if (!loopback && !data.allow.length) {
+    listener = setupStep("check", "Listener",
+      h("p", { class: "note" },
+        `Listening on ${data.listen}, open to every machine that reaches it, and it has no authentication. `,
+        "Name the machines it serves in [intercept], then Reload on the Overview tab:"),
+      snippet(`allow = [${(others.length ? others.map((ip) => `${ip}/32`) : ["192.168.1.0/24"]).map((range) => JSON.stringify(range)).join(", ")}]`));
+  } else {
+    listener = setupStep("done", "Listener",
+      h("p", { class: "note" }, `Listening on ${data.listen}, `,
+        loopback ? "for this machine only." : `for this machine and ${data.allow.join(", ")}.`));
+  }
+
+  const apiTerminated = seen.connections.terminated["api.anthropic.com"] || 0;
+  const claudeCode = apiTerminated
+    ? setupStep("done", "Claude Code",
+      h("p", { class: "note" }, `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com terminated here since the router started; a session with the settings below is one of them.`))
+    : setupStep("todo", "Point Claude Code at it",
+      h("p", { class: "note" }, "In ", h("code", null, "~/.claude/settings.json"),
+        " on this machine (for a desktop app's SSH session, on that remote machine). Sessions started afterwards use it:"),
+      snippet(JSON.stringify({ env: data.env }, null, 2)));
+
+  const model = status.models[0] ? status.models[0].id : "<id>";
+  const routed = seen.requests.routed
+    ? setupStep("done", "A local model",
+      h("p", { class: "note" }, `${fmt.int(seen.requests.routed)} request(s) took a [[models]] route.`))
+    : setupStep("todo", "Use a local model",
+      h("p", { class: "note" }, "In a session, or pick it in the picker once it lists it:"),
+      snippet(`/model ${model}`));
+
+  const appStart = seen.lists.app_start;
+  let desktop;
+  if (appStart && appStart.result === "rewritten") {
+    desktop = setupStep("done", "The desktop app's picker",
+      h("p", { class: "note" }, `It lists ${fmt.int(appStart.added)} [[models]] model(s), as of `, rel(appStart.at), "."));
+  } else if (appStart) {
+    desktop = setupStep("check", "The desktop app's picker",
+      h("p", { class: "note" }, appStart.result === "unchanged"
+        ? "The app's model list came through, but gained no row: its shape was not the one expected, or it lists every model already."
+        : `The app's model list answered HTTP ${appStart.status}; the picker keeps what it had.`));
+  } else {
+    desktop = setupStep("optional", "Named rows in the desktop app's picker",
+      h("p", { class: "note" }, "Without this, ", h("code", null, `/model ${model}`),
+        " works in a desktop session too, shown as an unsupported model. For named rows, on the desktop app's machine:"),
+      h("p", { class: "note" }, "1. Trust the certificate authority (Windows, as administrator, in the folder the file was saved to): ", caDownload(failed)),
+      snippet("certutil -addstore -f Root anthroxy-intercept-ca.pem"),
+      loopback
+        ? [h("p", { class: "note" }, "2. This listener is on loopback: open a tunnel from that machine, and set its system proxy to the tunnel's end:"),
+          snippet(`ssh -N -L ${port}:127.0.0.1:${port} <this machine>`),
+          snippet(`https=127.0.0.1:${port}`)]
+        : [h("p", { class: "note" }, "2. Set its system proxy (the https= prefix keeps plain HTTP off the router):"),
+          snippet(`https=${reachedAt}:${port}`)],
+      h("p", { class: "note" }, "3. Restart the desktop app. This step is done once its model list comes through."));
+  }
+
+  return panel("Setup", null,
+    listener,
+    claudeCode,
+    routed,
+    desktop,
+    setupStep("note", "If something breaks",
+      h("p", { class: "note" }, "Turn interception off below, or run ", h("code", null, "anthroxy intercept off"),
+        ": every host is tunnelled untouched within a second, with no restart and no change to Claude Code's settings.")));
+}
+
+function interceptContent(data, status, reload) {
+  if (!data.configured) return interceptAbsent(status);
+  const seen = data.seen;
   const failed = h("div");
   const act = async (button, path, method, payload) => {
     button.disabled = true;
@@ -2153,20 +2283,6 @@ function interceptContent(data, reload) {
     h("td", { class: "mono" }, leaf.host),
     h("td", { class: "nowrap" }, leaf.issued_on),
     h("td", { class: "nowrap" }, leaf.renew_on)));
-  const download = h("button", { type: "button", class: "small" }, "Download ca.pem");
-  download.addEventListener("click", async () => {
-    try {
-      const res = await api("/api/intercept/ca.pem", { raw: true });
-      const url = URL.createObjectURL(await res.blob());
-      const link = h("a", { href: url, download: "anthroxy-intercept-ca.pem", class: "offscreen" });
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-      if (!(error instanceof SignedOut)) replace(failed, banner(`Could not download: ${error.message}`));
-    }
-  });
 
   const peers = seen.peers.map((peer) => h("tr", null,
     h("td", { class: "mono" }, peer.ip),
@@ -2174,10 +2290,9 @@ function interceptContent(data, reload) {
     h("td", { class: "num" }, fmt.int(peer.connections)),
     h("td", { class: "num" }, peer.refused ? badge(fmt.int(peer.refused), "err") : "0")));
 
-  const settings = JSON.stringify({ env: data.env }, null, 2);
   return [
     failed,
-    data.in_file ? null : banner("[intercept] is no longer in the configuration file; the listener runs until the router restarts.", "info"),
+    interceptSetup(data, status, failed),
     panel("Switch", [toggle],
       h("p", null, on
         ? badge("on", "ok")
@@ -2191,7 +2306,7 @@ function interceptContent(data, reload) {
     panel("Model lists", null,
       h("p", { class: "note" }, "The [[models]] rows each picker gains, from its last answer."),
       table(["List", "Last answer", "When"], lists)),
-    panel("Certificate authority", [download],
+    panel("Certificate authority", [caDownload(failed)],
       h("dl", { class: "facts" },
         fact("Directory", h("span", { class: "mono" }, data.ca.dir)),
         fact("SHA-256", h("span", { class: "mono" }, data.ca.sha256))),
@@ -2199,17 +2314,6 @@ function interceptContent(data, reload) {
       table(["Leaf", "Issued", "Replaced from"], leaves, { empty: "No leaf issued yet: nothing has been terminated since the router started." })),
     panel("Peers", null,
       table(["Address", "Last seen", ["Connections", "num"], ["Refused", "num"]], peers, { empty: "Nothing has connected since the router started." })),
-    panel("Pointing clients at it", null,
-      h("p", { class: "note" }, "Claude Code on this machine, in ", h("code", null, "~/.claude/settings.json"), ":"),
-      snippet(settings),
-      loopback
-        ? [h("p", { class: "note" }, "A desktop app on another machine reaches this loopback listener through a tunnel, with its system proxy at the tunnel's end:"),
-          snippet(`ssh -N -L ${port}:127.0.0.1:${port} <this machine>`),
-          snippet(`https=127.0.0.1:${port}`)]
-        : [h("p", { class: "note" }, "A desktop app on another machine: its system proxy:"),
-          snippet(`https=${reachedAt}:${port}`)],
-      h("p", { class: "note" }, "Then the certificate in its trust store (Windows, as administrator):"),
-      snippet("certutil -addstore -f Root anthroxy-intercept-ca.pem")),
   ];
 }
 
