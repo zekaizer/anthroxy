@@ -56,7 +56,12 @@ pub fn bootstrap(body: &[u8], rows: &[Row]) -> Option<(Vec<u8>, usize)> {
             "description": row.description,
         })
     });
-    (added > 0).then(|| (serde_json::to_vec(&document).expect("serializes"), added))
+    (!added.is_empty()).then(|| {
+        (
+            serde_json::to_vec(&document).expect("serializes"),
+            added.len(),
+        )
+    })
 }
 
 /// `GET /edge-api/bootstrap/<org>/app_start`: `rows` appended to each of
@@ -64,7 +69,8 @@ pub fn bootstrap(body: &[u8], rows: &[Row]) -> Option<(Vec<u8>, usize)> {
 pub fn app_start(body: &[u8], rows: &[Row]) -> Option<(Vec<u8>, usize)> {
     let mut document: Map<String, Value> = serde_json::from_slice(body).ok()?;
     let surfaces = document.get_mut("model_selector_config")?.as_array_mut()?;
-    let mut added = 0;
+    // A row goes into every code surface; it counts once.
+    let mut added = std::collections::BTreeSet::new();
     for surface in surfaces {
         let code = surface
             .get("id")
@@ -79,7 +85,7 @@ pub fn app_start(body: &[u8], rows: &[Row]) -> Option<(Vec<u8>, usize)> {
         let Some(Value::Object(first)) = models.first().cloned() else {
             continue;
         };
-        added += append(models, "id", rows, |row| {
+        added.extend(append(models, "id", rows, |row| {
             let mut copy = first.clone();
             for (key, value) in [
                 ("id", &row.id),
@@ -90,22 +96,32 @@ pub fn app_start(body: &[u8], rows: &[Row]) -> Option<(Vec<u8>, usize)> {
                 copy.insert(key.to_owned(), Value::String(value.clone()));
             }
             Value::Object(copy)
-        });
+        }));
     }
-    (added > 0).then(|| (serde_json::to_vec(&document).expect("serializes"), added))
+    (!added.is_empty()).then(|| {
+        (
+            serde_json::to_vec(&document).expect("serializes"),
+            added.len(),
+        )
+    })
 }
 
 /// Appends `make(row)` for each of `rows` whose id no entry of `list` holds
-/// under `key`; returns how many it appended.
-fn append(list: &mut Vec<Value>, key: &str, rows: &[Row], make: impl Fn(&Row) -> Value) -> usize {
-    let mut added = 0;
+/// under `key`; returns the ids it appended.
+fn append<'r>(
+    list: &mut Vec<Value>,
+    key: &str,
+    rows: &'r [Row],
+    make: impl Fn(&Row) -> Value,
+) -> Vec<&'r str> {
+    let mut added = Vec::new();
     for row in rows {
         let listed = list
             .iter()
             .any(|entry| entry.get(key).and_then(Value::as_str) == Some(row.id.as_str()));
         if !listed {
             list.push(make(row));
-            added += 1;
+            added.push(row.id.as_str());
         }
     }
     added
@@ -222,6 +238,18 @@ mod tests {
             "no row to copy"
         );
         assert_eq!(out["account"], json!({"uuid": "u"}));
+    }
+
+    #[test]
+    fn a_row_added_to_several_surfaces_counts_once() {
+        let first = json!({"id": "claude-opus", "name": "Opus"});
+        let body = json!({"model_selector_config": [
+            {"id": "ccd", "models": [first]},
+            {"id": "code", "models": [first]},
+            {"id": "cc", "models": [first]}
+        ]});
+        let (_, added) = app_start(body.to_string().as_bytes(), &rows()).unwrap();
+        assert_eq!(added, rows().len());
     }
 
     #[test]
