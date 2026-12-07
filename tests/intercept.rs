@@ -926,3 +926,74 @@ async fn the_console_says_when_intercept_left_the_file() {
     assert_eq!(body["in_file"], false);
     assert_eq!(body["allow"], json!([]));
 }
+
+/// An address of this machine that is not loopback: the source the system
+/// would use toward a documentation address. Nothing is sent.
+fn non_loopback_address() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+#[tokio::test]
+async fn a_peer_outside_the_allow_list_is_refused_until_a_reload_lets_it_in() {
+    let Some(own) = non_loopback_address() else {
+        panic!("this test needs a non-loopback address on the machine running it");
+    };
+    let echo = echo_server().await;
+    let ca = tempfile::tempdir().unwrap();
+    anthroxy::intercept::ca::init(ca.path()).unwrap();
+    let with = |allow: &str| {
+        config_with_backend(
+            "http://127.0.0.1:9",
+            &format!(
+                "[intercept]\nlisten = \"0.0.0.0:0\"\nca_dir = \"{}\"\nallow = [{allow}]\n",
+                ca.path().display()
+            ),
+        )
+    };
+    let router = TestRouter::start(&with("\"192.0.2.0/24\"")).await;
+    let port = router.intercept.unwrap().port();
+    let from_own = || async {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(std::net::SocketAddr::new(own, 0)).unwrap();
+        let mut stream = socket
+            .connect(std::net::SocketAddr::new(own, port))
+            .await
+            .unwrap();
+        let target = echo.to_string();
+        stream
+            .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut head = vec![0; 39];
+        let read = stream.read(&mut head).await.unwrap();
+        String::from_utf8_lossy(&head[..read]).into_owned()
+    };
+
+    assert!(from_own().await.starts_with("HTTP/1.1 403"));
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["seen"]["connections"]["refused"], 1);
+    assert_eq!(body["seen"]["peers"][0]["ip"], own.to_string());
+    assert_eq!(body["seen"]["peers"][0]["refused"], 1);
+
+    router
+        .reload
+        .apply(
+            &anthroxy::config::Config::parse(
+                &with(&format!("\"192.0.2.0/24\", \"{own}/32\"")),
+                anthroxy::config::process_env,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(
+        from_own().await.starts_with("HTTP/1.1 200"),
+        "let in on the next connection"
+    );
+}
