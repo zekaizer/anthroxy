@@ -61,9 +61,10 @@ even where it is trusted.
 - Leaves are issued in memory for 30 days and replaced before they end.
 - A plain-HTTP request in absolute form (`GET http://host/path`, what a
   program sends with `HTTP_PROXY` set) is forwarded to its host unread: the
-  request line in origin form, the proxy's hop-by-hop headers removed and
-  `Connection: close`, so each request takes its own connection. Anything
-  else is answered 405.
+  request line in origin form, `Host` set to the URL's host, the proxy's
+  hop-by-hop headers removed and `Connection: close`, so each request takes
+  its own connection. A request head over 8 KiB is answered 431, anything
+  else 405.
 - A session on a local model still sends Anthropic two things, measured with
   desktop app 18.35363.2 and Claude Code 2.1.335: after each turn the tail of
   the conversation to `claude-haiku-5-5` (a `/v1/messages` request of class

@@ -94,6 +94,15 @@ async fn connection(
 ) {
     let head = match tokio::time::timeout(context.head_timeout, read_head(&mut stream)).await {
         Ok(Ok(head)) => head,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 431 Request Header Fields Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = stream.shutdown().await;
+            return;
+        }
         _ => return,
     };
     let Some(target) = connect_target(&head) else {
@@ -119,13 +128,17 @@ async fn connection(
     }
 }
 
-/// The request head, up to and including its blank line. A client sends
-/// nothing more before the answer to `CONNECT`.
+/// The request head, up to and including its blank line, read a byte at a
+/// time so that nothing after it is consumed; `InvalidData` when it passes
+/// [`MAX_HEAD`].
 async fn read_head(stream: &mut TcpStream) -> std::io::Result<String> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         if head.len() == MAX_HEAD {
-            return Err(std::io::Error::other("head too large"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "head too large",
+            ));
         }
         let mut byte = [0];
         if stream.read(&mut byte).await? == 0 {

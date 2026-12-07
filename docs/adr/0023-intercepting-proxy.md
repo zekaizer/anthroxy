@@ -69,8 +69,8 @@ replaces it on update.
 
 - An optional `[intercept]` table adds a second listener beside the existing
   one. It accepts HTTP `CONNECT`, and a plain-HTTP request in absolute form,
-  which it forwards to its host unread: the request line in origin form, the
-  proxy's hop-by-hop headers removed, `Connection: close` so the next request
+  which it forwards to its host unread: the request line in origin form,
+  `Host` from the URL, the proxy's hop-by-hop headers removed, `Connection: close` so the next request
   opens its own connection, then both directions copied as bytes. Anything
   else is answered 405. Its address must be
   loopback; any other address is a configuration error. It has no client

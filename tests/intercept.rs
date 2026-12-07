@@ -370,6 +370,27 @@ async fn a_chunked_plain_http_body_is_forwarded_whole() {
 }
 
 #[tokio::test]
+async fn an_oversized_request_head_is_a_431() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let mut stream = TcpStream::connect(router.intercept.unwrap()).await.unwrap();
+    let head = format!(
+        "GET http://127.0.0.1:9/ HTTP/1.1\r\nx-big: {}\r\n\r\n",
+        "a".repeat(9 * 1024)
+    );
+
+    let _ = stream.write_all(head.as_bytes()).await;
+    let mut back = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut back)).await;
+
+    assert!(
+        back.starts_with(b"HTTP/1.1 431"),
+        "{}",
+        String::from_utf8_lossy(&back)
+    );
+}
+
+#[tokio::test]
 async fn only_connect_is_accepted() {
     let ca = tempfile::tempdir().unwrap();
     let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;

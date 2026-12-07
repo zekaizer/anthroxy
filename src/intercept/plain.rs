@@ -24,7 +24,10 @@ pub fn forward(head: &str) -> Option<Forward> {
         }
         _ => return None,
     };
-    let rest = url.strip_prefix("http://")?;
+    let rest = url
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        .map(|_| &url[7..])?;
     let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
     if authority.is_empty() || authority.contains('@') {
         return None;
@@ -62,17 +65,22 @@ pub fn forward(head: &str) -> Option<Forward> {
                 .map(|token| token.trim().to_ascii_lowercase()),
         );
     }
+    // The URL's authority replaces any Host - RFC 9112 section 3.2.2.
+    let host = format!("Host: {authority}\r\n");
     let mut out = format!("{method} {path} {version}\r\n");
+    let mut host_written = false;
     for (name, value) in &headers {
-        if !dropped.contains(&name.to_ascii_lowercase()) {
+        if name.eq_ignore_ascii_case("host") {
+            if !host_written {
+                out.push_str(&host);
+                host_written = true;
+            }
+        } else if !dropped.contains(&name.to_ascii_lowercase()) {
             out.push_str(&format!("{name}:{value}\r\n"));
         }
     }
-    if !headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
-    {
-        out.push_str(&format!("Host: {authority}\r\n"));
+    if !host_written {
+        out.push_str(&host);
     }
     out.push_str("Connection: close\r\n\r\n");
     Some(Forward { target, head: out })
@@ -118,6 +126,23 @@ mod tests {
             forward("GET http://[::1]:81?q HTTP/1.1\r\nHost: [::1]:81\r\n\r\n")
                 .map(|f| (f.target, f.head.lines().next().map(str::to_owned))),
             Some(("[::1]:81".into(), Some("GET /?q HTTP/1.1".into())))
+        );
+    }
+
+    #[test]
+    fn the_scheme_is_matched_whatever_its_case() {
+        assert_eq!(
+            forward("GET HTTP://a/x HTTP/1.1\r\n\r\n").map(|f| f.target),
+            Some("a:80".into())
+        );
+    }
+
+    #[test]
+    fn the_host_header_is_the_url_authority_in_its_place() {
+        assert_eq!(
+            forward("GET http://a:81/ HTTP/1.1\r\nX-First: 1\r\nhost: b\r\nAccept: x\r\n\r\n")
+                .map(|f| f.head),
+            Some("GET / HTTP/1.1\r\nX-First: 1\r\nHost: a:81\r\nAccept: x\r\nConnection: close\r\n\r\n".into())
         );
     }
 
