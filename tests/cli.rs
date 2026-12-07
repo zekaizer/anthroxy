@@ -621,6 +621,121 @@ fn env_prints_shell_exports_and_json() {
         ));
 }
 
+/// A configuration intercepting on `127.0.0.1:18788` with its CA under `dir`.
+fn intercept_config(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let ca = dir.join("intercept");
+    let extra = format!(
+        "[intercept]\nlisten = \"127.0.0.1:18788\"\nca_dir = {}\n",
+        toml::Value::String(ca.display().to_string())
+    );
+    (write_config(dir, &extra), ca)
+}
+
+#[test]
+fn intercept_init_creates_the_ca_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, ca) = intercept_config(dir.path());
+    let path = path.to_str().unwrap();
+    bin()
+        .args(["--config", path, "intercept", "init"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ca.pem"))
+        .stdout(predicate::str::contains("anthroxy env --intercept"));
+    assert!(ca.join("ca.pem").exists() && ca.join("ca.key").exists());
+    bin()
+        .args(["--config", path, "intercept", "init"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+}
+
+#[test]
+fn intercept_off_and_on_flip_the_switch_status_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, ca) = intercept_config(dir.path());
+    let path = path.to_str().unwrap();
+    bin()
+        .args(["--config", path, "intercept", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("127.0.0.1:18788"))
+        .stdout(predicate::str::contains("no intercept CA"));
+    bin()
+        .args(["--config", path, "intercept", "off"])
+        .assert()
+        .success();
+    assert!(ca.join("tunnel").exists());
+    bin()
+        .args(["--config", path, "intercept", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("off"));
+    bin()
+        .args(["--config", path, "intercept", "on"])
+        .assert()
+        .success();
+    assert!(!ca.join("tunnel").exists());
+}
+
+#[test]
+fn check_reports_a_missing_intercept_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = intercept_config(dir.path());
+    let path = path.to_str().unwrap();
+    bin()
+        .args(["--config", path, "check", "--no-probe"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("anthroxy intercept init"));
+    bin()
+        .args(["--config", path, "intercept", "init"])
+        .assert()
+        .success();
+    bin()
+        .args(["--config", path, "check", "--no-probe"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn intercept_needs_its_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), "");
+    bin()
+        .args(["--config", path.to_str().unwrap(), "intercept", "init"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("[intercept]"));
+}
+
+#[test]
+fn env_intercept_prints_the_proxy_and_the_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, ca) = intercept_config(dir.path());
+    let out = bin()
+        .args([
+            "--config",
+            path.to_str().unwrap(),
+            "env",
+            "--intercept",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["env"]["HTTPS_PROXY"], "http://127.0.0.1:18788");
+    assert_eq!(
+        json["env"]["NODE_EXTRA_CA_CERTS"],
+        ca.join("ca.pem").display().to_string()
+    );
+    assert!(json["env"].get("ANTHROPIC_BASE_URL").is_none(), "{json}");
+}
+
 #[test]
 fn service_install_print_renders_a_unit_anywhere() {
     let dir = tempfile::tempdir().unwrap();
@@ -1200,4 +1315,253 @@ async fn check_probes_an_openai_backend_without_anthropic_headers() {
             Some("Bearer backend-secret-key")
         );
     }
+}
+
+/// A directory holding a fake `claude` that prints the variables and
+/// arguments it was started with, one per line, and exits with `$EXIT`.
+#[cfg(unix)]
+fn fake_claude(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("claude");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         for name in ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL HTTPS_PROXY NODE_EXTRA_CA_CERTS CLAUDE_CODE_ENTRYPOINT KEPT; do\n\
+           eval \"value=\\${$name-<unset>}\"; echo \"$name=$value\"\n\
+         done\n\
+         for arg in \"$@\"; do echo \"arg=$arg\"; done\n\
+         exit ${EXIT:-0}\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// A configuration whose router listens on a port the test holds open.
+fn listening_config(
+    dir: &std::path::Path,
+    extra: &str,
+) -> (std::path::PathBuf, std::net::TcpListener) {
+    let router = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let path = write_config(dir, extra);
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "listen = \"127.0.0.1:0\"",
+        &format!("listen = \"{}\"", router.local_addr().unwrap()),
+    );
+    std::fs::write(&path, text).unwrap();
+    (path, router)
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_starts_with_the_gateway_variables_and_its_own_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, router) = listening_config(dir.path(), "");
+    let bin = fake_claude(dir.path());
+
+    let out = bin_with_path(&bin)
+        .args([
+            "--config",
+            path.to_str().unwrap(),
+            "claude",
+            "-p",
+            "hi there",
+            "--model",
+            "x",
+        ])
+        .env("KEPT", "yes")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let port = router.local_addr().unwrap().port();
+    assert!(
+        stdout.contains(&format!("ANTHROPIC_BASE_URL=http://127.0.0.1:{port}\n")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("ANTHROPIC_AUTH_TOKEN={TOKEN}\n")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("KEPT=yes\n"),
+        "the rest of the environment carries over"
+    );
+    assert!(
+        stdout.ends_with("arg=-p\narg=hi there\narg=--model\narg=x\n"),
+        "{stdout}"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("through the router"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_intercept_starts_with_the_proxy_and_drops_gateway_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = dir.path().join("intercept");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let extra = format!(
+        "[intercept]\nlisten = \"{}\"\nca_dir = {}\n",
+        listener.local_addr().unwrap(),
+        toml::Value::String(ca.display().to_string())
+    );
+    let (path, _router) = listening_config(dir.path(), &extra);
+    anthroxy::intercept::ca::init(&ca).unwrap();
+    let bin = fake_claude(dir.path());
+
+    let out = bin_with_path(&bin)
+        .args([
+            "--config",
+            path.to_str().unwrap(),
+            "claude",
+            "--intercept",
+            "--resume",
+        ])
+        .env("ANTHROPIC_BASE_URL", "http://left.over:1")
+        .env("ANTHROPIC_AUTH_TOKEN", "left-over")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains(&format!(
+            "HTTPS_PROXY=http://{}\n",
+            listener.local_addr().unwrap()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "NODE_EXTRA_CA_CERTS={}\n",
+            ca.join("ca.pem").display()
+        )),
+        "{stdout}"
+    );
+    assert!(stdout.contains("ANTHROPIC_BASE_URL=<unset>\n"), "{stdout}");
+    assert!(
+        stdout.contains("ANTHROPIC_AUTH_TOKEN=<unset>\n"),
+        "{stdout}"
+    );
+    assert!(stdout.ends_with("arg=--resume\n"), "{stdout}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("subscription"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_started_inside_another_session_is_not_marked_as_its_launcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _router) = listening_config(dir.path(), "");
+    let bin = fake_claude(dir.path());
+
+    let out = bin_with_path(&bin)
+        .args(["--config", path.to_str().unwrap(), "claude"])
+        .env("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("CLAUDE_CODE_ENTRYPOINT=<unset>\n"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_exits_as_claude_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _router) = listening_config(dir.path(), "");
+    let bin = fake_claude(dir.path());
+
+    let out = bin_with_path(&bin)
+        .args(["--config", path.to_str().unwrap(), "claude"])
+        .env("EXIT", "3")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(3));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_is_not_started_when_the_router_does_not_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), "");
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("127.0.0.1:0", "127.0.0.1:9");
+    std::fs::write(&path, text).unwrap();
+    let bin = fake_claude(dir.path());
+
+    let out = bin_with_path(&bin)
+        .args(["--config", path.to_str().unwrap(), "claude"])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "claude did not run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("127.0.0.1:9") && stderr.contains("anthroxy serve"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_intercept_says_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_claude(dir.path());
+    let (plain, _router) = listening_config(dir.path(), "");
+    let out = bin_with_path(&bin)
+        .args(["--config", plain.to_str().unwrap(), "claude", "--intercept"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[intercept]"));
+
+    let other = tempfile::tempdir().unwrap();
+    let (path, _ca) = intercept_config(other.path());
+    let out = bin_with_path(&bin)
+        .args(["--config", path.to_str().unwrap(), "claude", "--intercept"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("anthroxy intercept init"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_says_when_claude_is_not_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _router) = listening_config(dir.path(), "");
+    let empty = dir.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+
+    let out = bin_with_path(&empty)
+        .args(["--config", path.to_str().unwrap(), "claude"])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("PATH"));
+}
+
+/// The binary with `bin` as its whole PATH, so the fake `claude` is the one found.
+#[cfg(unix)]
+fn bin_with_path(bin: &std::path::Path) -> std::process::Command {
+    let mut cmd = spawnable();
+    cmd.env("PATH", bin);
+    cmd
 }

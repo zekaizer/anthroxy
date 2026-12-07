@@ -4,6 +4,7 @@
 //! string value is replaced with the environment variable `NAME`; `$${NAME}`
 //! yields a literal `${NAME}`. Keys and comments are never expanded.
 
+mod addr_range;
 mod byte_size;
 pub mod client_env;
 mod credential_header;
@@ -29,6 +30,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+pub use addr_range::AddrRange;
 pub use credential_header::{CredentialHeader, X_API_KEY};
 pub use drop_headers::{CLAUDE_CODE_PRESET, DropHeaders, HeaderPattern, PatternError};
 pub use emulate::EmulateConfig;
@@ -38,8 +40,8 @@ pub use origin::origin;
 pub use preset::{BindProblem, Emulation, HeaderCase, HttpVersion, Preset, PresetLibrary};
 pub use schema::{
     BackendConfig, BackendKind, CommandOutput, Config, CredentialConfig, HeaderCommandConfig,
-    LogFormat, LoggingConfig, ModelConfig, RoutingConfig, ServerConfig, StatsConfig,
-    UpstreamConfig, V1Auth,
+    InterceptConfig, LogFormat, LoggingConfig, ModelConfig, RoutingConfig, ServerConfig,
+    StatsConfig, UpstreamConfig, V1Auth,
 };
 pub use set_fields::{FieldError, SetFields};
 pub use template::{Template, TemplateError};
@@ -165,14 +167,12 @@ impl Config {
     }
 }
 
-/// Canonical forms that later layers rely on: backend URLs carry no trailing
-/// slash, so `url + path` never produces `//`; a leading `~/` in paths means
-/// the home directory.
+/// Canonical forms that later layers rely on: backend URLs and intercept
+/// origins carry no trailing slash, so `url + path` never produces `//`; a
+/// leading `~/` in paths means the home directory.
 fn normalize(config: &mut Config) {
     for backend in config.backends.values_mut() {
-        while backend.url.ends_with('/') {
-            backend.url.pop();
-        }
+        trim_trailing_slashes(&mut backend.url);
     }
     if let Some(dir) = &mut config.logging.body_dir {
         expand_home(dir);
@@ -181,6 +181,18 @@ fn normalize(config: &mut Config) {
         expand_home(file);
     }
     expand_home(&mut config.stats.dir);
+    if let Some(intercept) = &mut config.intercept {
+        expand_home(&mut intercept.ca_dir);
+        for url in intercept.origins.values_mut() {
+            trim_trailing_slashes(url);
+        }
+    }
+}
+
+fn trim_trailing_slashes(url: &mut String) {
+    while url.ends_with('/') {
+        url.pop();
+    }
 }
 
 fn expand_home(path: &mut PathBuf) {

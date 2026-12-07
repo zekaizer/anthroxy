@@ -83,13 +83,14 @@ impl Snapshot {
 pub struct ReloadReport {
     pub backends: usize,
     pub models: usize,
-    /// The new file names a different `server.listen`; that needs a restart.
-    pub listen_changed: bool,
+    /// The addresses and directories in the new file that differ from what
+    /// this process bound at startup, which need a restart.
+    pub restart_needed: Vec<String>,
 }
 
 /// Produces the configuration a reload applies, with the settings in it
 /// that differ from what this process installed at startup and cannot change
-/// without a restart (`server.listen` is detected by [`AppState::apply`]).
+/// without a restart (the listeners are compared by [`AppState::apply`]).
 pub type Loader = Arc<dyn Fn() -> anyhow::Result<Loaded> + Send + Sync>;
 
 pub struct Loaded {
@@ -129,6 +130,56 @@ pub struct ReloadEvent {
     pub outcome: ReloadOutcome,
 }
 
+/// What this process bound at startup, which a reload cannot change.
+#[derive(Clone)]
+struct Installed {
+    listen: SocketAddr,
+    intercept: Option<(SocketAddr, PathBuf)>,
+}
+
+impl Installed {
+    fn new(config: &Config, listen: SocketAddr) -> Self {
+        Self {
+            listen,
+            intercept: Self::intercept(config),
+        }
+    }
+
+    fn intercept(config: &Config) -> Option<(SocketAddr, PathBuf)> {
+        config
+            .intercept
+            .as_ref()
+            .map(|intercept| (intercept.listen, intercept.ca_dir.clone()))
+    }
+
+    /// The settings in `config` that differ from what is installed.
+    fn restart_needed(&self, config: &Config) -> Vec<String> {
+        let mut needed = Vec::new();
+        if config.server.listen != self.listen {
+            needed.push("server.listen".to_owned());
+        }
+        if Self::intercept(config) != self.intercept {
+            needed.push("[intercept] listen or ca_dir".to_owned());
+        }
+        needed
+    }
+
+    /// The addresses in `config` this process did not bind, which a restart
+    /// must be able to.
+    fn new_addresses(&self, config: &Config) -> Vec<SocketAddr> {
+        let installed_intercept = self.intercept.as_ref().map(|(listen, _)| *listen);
+        let intercept = config.intercept.as_ref().map(|intercept| intercept.listen);
+        let mut new = Vec::new();
+        if config.server.listen != self.listen {
+            new.push(config.server.listen);
+        }
+        if let Some(listen) = intercept.filter(|listen| Some(*listen) != installed_intercept) {
+            new.push(listen);
+        }
+        new
+    }
+}
+
 /// Reload events kept for the console.
 const RELOAD_HISTORY: usize = 20;
 
@@ -136,8 +187,7 @@ const RELOAD_HISTORY: usize = 20;
 #[derive(Clone)]
 pub struct AppState {
     current: Arc<RwLock<Arc<Snapshot>>>,
-    /// Address the process bound at startup; a reload cannot change it.
-    listen: SocketAddr,
+    installed: Installed,
     /// Reported as `created_at` of every model.
     pub started_at: jiff::Timestamp,
     /// The file a reload reads, and how.
@@ -157,6 +207,8 @@ pub struct AppState {
     restart: tokio::sync::watch::Sender<bool>,
     /// How long a request body may take to arrive whole.
     pub body_timeout: std::time::Duration,
+    /// The intercepting listener's shared state, when it was bound.
+    pub intercept: Option<Arc<crate::intercept::Runtime>>,
 }
 
 impl AppState {
@@ -170,9 +222,10 @@ impl AppState {
                 restart_needed: Vec::new(),
             },
         };
+        let installed = Installed::new(&snapshot.config, listen);
         Self {
             current: Arc::new(RwLock::new(Arc::new(snapshot))),
-            listen,
+            installed,
             started_at: jiff::Timestamp::now(),
             source: Arc::new(RwLock::new(None)),
             reloads: Arc::new(Mutex::new(VecDeque::from([startup]))),
@@ -182,6 +235,7 @@ impl AppState {
             reloading: Arc::new(Mutex::new(())),
             restart: tokio::sync::watch::Sender::new(false),
             body_timeout: super::BODY_TIMEOUT,
+            intercept: None,
         }
     }
 
@@ -206,8 +260,8 @@ impl AppState {
         }
     }
 
-    /// Asks for a restart once the file passes the gate: it reloads, and a
-    /// new `server.listen` can be bound. A refused restart leaves the router
+    /// Asks for a restart once the file passes the gate: it reloads, and
+    /// every new listen address can be bound. A refused restart leaves the router
     /// as the reload left it. Blocks like [`reload`](Self::reload); the
     /// process is restarted by whoever runs [`Server::serve`](super::Server),
     /// once it returns.
@@ -219,8 +273,7 @@ impl AppState {
         if let ReloadOutcome::Rejected { error } = &event.outcome {
             return Err(error.clone());
         }
-        let listen = self.snapshot().config.server.listen;
-        if listen != self.listen {
+        for listen in self.installed.new_addresses(&self.snapshot().config) {
             std::net::TcpListener::bind(listen)
                 .map_err(|error| format!("cannot listen on {listen}: {error}"))?;
         }
@@ -301,10 +354,9 @@ impl AppState {
             Ok((report, loaded.restart_needed))
         });
         match applied {
-            Ok((report, mut restart_needed)) => {
-                if report.listen_changed {
-                    restart_needed.insert(0, "server.listen".to_owned());
-                }
+            Ok((report, loaded)) => {
+                let mut restart_needed = report.restart_needed;
+                restart_needed.extend(loaded);
                 tracing::info!(
                     config = %path.display(),
                     backends = report.backends,
@@ -341,7 +393,7 @@ impl AppState {
 
     /// The address this process listens on.
     pub fn listen(&self) -> SocketAddr {
-        self.listen
+        self.installed.listen
     }
 
     /// Model lists from the console's last probe, by backend name.
@@ -374,7 +426,7 @@ impl AppState {
         let report = ReloadReport {
             backends: snapshot.registry.backends().len(),
             models: snapshot.registry.routes().len(),
-            listen_changed: config.server.listen != self.listen,
+            restart_needed: self.installed.restart_needed(config),
         };
         *self
             .current

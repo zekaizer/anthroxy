@@ -11,6 +11,7 @@ const TABS = [
   ["stats", "Statistics"],
   ["tools", "Tools"],
   ["recordings", "Recordings"],
+  ["intercept", "Intercept"],
 ];
 
 /// Rows a list draws at first, and adds per "Show more". Enough to see what
@@ -860,7 +861,7 @@ function route() {
   every(10000, refreshHeader, { hold: false });
   every(1000, tick, { hold: false });
   view.replaceChildren();
-  const views = { overview, requests, stats, tools, recordings };
+  const views = { overview, requests, stats, tools, recordings, intercept };
   const retarget = views[state.tab](view, state.arg);
   if (retarget) retargets.set(view, retarget);
   else retargets.delete(view);
@@ -2049,6 +2050,281 @@ function seriesTable(report) {
         h("td", { class: "num" }, fmt.rate(row.output_tokens_per_second))))));
 }
 
+// ---------------------------------------------------------------- intercept
+
+function intercept(view) {
+  const body = h("div");
+  view.append(body);
+  let drawn = null;
+  const load = async () => {
+    const data = await api("/api/intercept");
+    // The guide names the configuration file and a model to try.
+    const status = state.status || await api("/api/status");
+    const signature = JSON.stringify(data);
+    if (signature === drawn) return;
+    drawn = signature;
+    rerender(body, interceptContent(data, status, () => {
+      drawn = null;
+      return refresh();
+    }));
+  };
+  const refresh = polled(body, load);
+  refresh();
+  every(5000, refresh);
+}
+
+/// What a model list's last answer came to.
+const LIST_LABEL = {
+  bootstrap: ["Claude Code's picker", "api.anthropic.com/api/claude_cli/bootstrap"],
+  app_start: ["Desktop app's picker", "claude.ai/edge-api/bootstrap/…/app_start"],
+};
+
+/// One step of the setup guide: where it stands, what it is, and what to do.
+function setupStep(standing, title, ...content) {
+  const mark = {
+    done: () => badge("done", "ok"),
+    check: () => badge("check", "warn"),
+    todo: () => badge("to do"),
+    optional: () => kindBadge("optional"),
+    note: () => kindBadge("note"),
+  }[standing]();
+  return h("div", { class: "problem" }, mark, h("div", null, h("strong", null, title), content));
+}
+
+/// The guide before there is a listener: the table, the CA, a restart.
+function interceptAbsent(status) {
+  const file = status.config_path;
+  return panel("Setup", null,
+    h("p", { class: "note" },
+      "The intercepting listener lets Claude Code keep its subscription while a [[models]] model takes its route, ",
+      "and puts those models in Claude Code's and the desktop app's pickers. This router has none yet."),
+    setupStep("todo", "Add the listener to the configuration",
+      h("p", { class: "note" }, file ? ["In ", h("code", null, file), ":"] : "In the configuration file:"),
+      snippet([
+        "[intercept]",
+        'listen = "127.0.0.1:8788"        # this machine only',
+        '# listen = "0.0.0.0:8788"        # or the LAN too, with',
+        '# allow = ["192.168.1.0/24"]     # the machines it serves',
+      ].join("\n"))),
+    setupStep("todo", "Create its certificate authority",
+      h("p", { class: "note" }, "On this machine, once:"),
+      snippet(file ? `anthroxy --config ${file} intercept init` : "anthroxy intercept init")),
+    setupStep("todo", "Restart the router",
+      h("p", { class: "note" },
+        "The listener is bound at start: Restart on the Overview tab, or ",
+        h("code", null, "systemctl --user restart anthroxy"),
+        ". This tab then walks through the rest.")));
+}
+
+/// A button that saves the CA's certificate, saying in `failed` when it cannot.
+function caDownload(failed) {
+  const button = h("button", { type: "button", class: "small" }, "Download ca.pem");
+  button.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/intercept/ca.pem", { raw: true });
+      const url = URL.createObjectURL(await res.blob());
+      const link = h("a", { href: url, download: "anthroxy-intercept-ca.pem", class: "offscreen" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (!(error instanceof SignedOut)) replace(failed, banner(`Could not download: ${error.message}`));
+    }
+  });
+  return button;
+}
+
+/// The guide with a listener: each step judged by what the listener saw.
+function interceptSetup(data, status, failed) {
+  const seen = data.seen;
+  const colon = data.listen.lastIndexOf(":");
+  const port = data.listen.slice(colon + 1);
+  const host = data.listen.slice(0, colon).replace(/^\[|\]$/g, "");
+  const loopback = host === "::1" || host.startsWith("127.");
+  // Every interface: the address this page was opened on reaches it too,
+  // unless that is loopback, which another machine cannot use.
+  const page = location.hostname;
+  const pageLoopback = page === "localhost" || page === "[::1]" || page.startsWith("127.");
+  const reachedAt = host === "0.0.0.0" || host === "::"
+    ? (pageLoopback ? "<this machine's address>" : page)
+    : host;
+
+  const others = seen.peers.map((peer) => peer.ip).filter((ip) => ip !== "127.0.0.1" && ip !== "::1");
+  let listener;
+  if (!data.in_file) {
+    listener = setupStep("check", "Listener",
+      h("p", { class: "note" }, "[intercept] is gone from the configuration file. The listener runs until the router restarts; put the table back to keep it."));
+  } else if (!loopback && !data.allow.length) {
+    listener = setupStep("check", "Listener",
+      h("p", { class: "note" },
+        `Listening on ${data.listen}, open to every machine that reaches it, and it has no authentication. `,
+        "Name the machines it serves in [intercept], then Reload on the Overview tab:"),
+      snippet(`allow = [${(others.length ? others.map((ip) => `${ip}/32`) : ["192.168.1.0/24"]).map((range) => JSON.stringify(range)).join(", ")}]`));
+  } else {
+    listener = setupStep("done", "Listener",
+      h("p", { class: "note" }, `Listening on ${data.listen}, `,
+        loopback ? "for this machine only." : `for this machine and ${data.allow.join(", ")}.`));
+  }
+
+  const apiTerminated = seen.connections.terminated["api.anthropic.com"] || 0;
+  // Both ways in stay on the page once one worked: the launcher is how a
+  // further session is started without the settings.
+  const launcher = [
+    h("p", { class: "note" }, "One session at a time, without touching settings; it checks the listener and the CA first, and whatever follows goes to claude:"),
+    snippet(data.launcher),
+  ];
+  const claudeCode = apiTerminated
+    ? setupStep("done", "Claude Code",
+      h("p", { class: "note" }, `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com terminated here since the router started.`),
+      launcher)
+    : setupStep("todo", "Point Claude Code at it",
+      launcher,
+      h("p", { class: "note" }, "Or for every session, in ", h("code", null, "~/.claude/settings.json"),
+        " on this machine (for a desktop app's SSH session, on that remote machine):"),
+      snippet(JSON.stringify({ env: data.env }, null, 2)));
+
+  const model = status.models[0] ? status.models[0].id : "<id>";
+  const routed = seen.requests.routed
+    ? setupStep("done", "A local model",
+      h("p", { class: "note" }, `${fmt.int(seen.requests.routed)} request(s) took a [[models]] route.`))
+    : setupStep("todo", "Use a local model",
+      h("p", { class: "note" }, "In a session, or pick it in the picker once it lists it:"),
+      snippet(`/model ${model}`));
+
+  const appStart = seen.lists.app_start;
+  let desktop;
+  if (appStart && appStart.result === "rewritten") {
+    desktop = setupStep("done", "The desktop app's picker",
+      h("p", { class: "note" }, `It lists ${fmt.int(appStart.added)} [[models]] model(s), as of `, rel(appStart.at), "."));
+  } else if (appStart) {
+    desktop = setupStep("check", "The desktop app's picker",
+      h("p", { class: "note" }, appStart.result === "unchanged"
+        ? "The app's model list came through, but gained no row: its shape was not the one expected, or it lists every model already."
+        : `The app's model list answered HTTP ${appStart.status}; the picker keeps what it had.`));
+  } else {
+    desktop = setupStep("optional", "Named rows in the desktop app's picker",
+      h("p", { class: "note" }, "Without this, ", h("code", null, `/model ${model}`),
+        " works in a desktop session too, shown as an unsupported model. For named rows, on the desktop app's machine:"),
+      h("p", { class: "note" }, "1. Trust the certificate authority (Windows, as administrator, in the folder the file was saved to): ", caDownload(failed)),
+      snippet("certutil -addstore -f Root anthroxy-intercept-ca.pem"),
+      loopback
+        ? [h("p", { class: "note" }, "2. This listener is on loopback: open a tunnel from that machine, and set its system proxy to the tunnel's end:"),
+          snippet(`ssh -N -L ${port}:127.0.0.1:${port} <this machine>`),
+          snippet(`https=127.0.0.1:${port}`)]
+        : [h("p", { class: "note" }, "2. Set its system proxy (the https= prefix keeps plain HTTP off the router):"),
+          snippet(`https=${reachedAt}:${port}`)],
+      h("p", { class: "note" }, "3. Restart the desktop app. This step is done once its model list comes through."));
+  }
+
+  return panel("Setup", null,
+    listener,
+    claudeCode,
+    routed,
+    desktop,
+    setupStep("note", "If something breaks",
+      h("p", { class: "note" }, "Turn interception off below, or run ", h("code", null, "anthroxy intercept off"),
+        ": every host is tunnelled untouched within a second, with no restart and no change to Claude Code's settings.")));
+}
+
+function interceptContent(data, status, reload) {
+  if (!data.configured) return interceptAbsent(status);
+  const seen = data.seen;
+  const failed = h("div");
+  const act = async (button, path, method, payload) => {
+    button.disabled = true;
+    try {
+      await api(path, { method, body: payload });
+      replace(failed);
+    } catch (error) {
+      if (error instanceof SignedOut) return;
+      replace(failed, banner(`Not changed: ${error.message}`));
+    }
+    await reload();
+  };
+
+  const on = data.switch.on;
+  const toggle = h("button", { type: "button", class: on ? null : "primary" }, on ? "Turn interception off" : "Turn interception on");
+  toggle.addEventListener("click", () => {
+    if (on && !confirm("Tunnel every host untouched? Sessions on a [[models]] model fail until it is on again; Anthropic's models keep working.")) return;
+    act(toggle, "/api/intercept/switch", "POST", { on: !on });
+  });
+  const refused = data.switch.refused_hosts.map((host) => h("tr", null,
+    h("td", { class: "mono" }, host),
+    h("td", { class: "note" }, "A client refused the certificate; tunnelled until the router restarts.")));
+  const clear = h("button", { type: "button", class: "small" }, "Terminate them again");
+  clear.addEventListener("click", () => act(clear, "/api/intercept/refused", "DELETE"));
+
+  const terminated = Object.entries(seen.connections.terminated);
+  const terminatedTotal = terminated.reduce((sum, [, n]) => sum + n, 0);
+  const relayed = Object.entries(seen.requests.relayed);
+  const cards = h("div", { class: "cards" },
+    card("Listening on", data.listen, { small: true }),
+    card("Peers served", data.allow.length ? data.allow.join(", ") : "every peer", { small: true, sub: "loopback always" }),
+    card("Terminated", fmt.int(terminatedTotal), { sub: terminated.map(([host, n]) => `${host} ${fmt.int(n)}`).join(" · ") || null }),
+    card("Tunnelled", fmt.int(seen.connections.tunnelled)),
+    card("Plain HTTP", fmt.int(seen.connections.plain)),
+    card("Refused", fmt.int(seen.connections.refused), { sub: `${fmt.int(seen.connections.rejected)} not a proxy request · ${fmt.int(seen.connections.handshake_failed)} handshakes failed` }),
+    card("Routed", fmt.int(seen.requests.routed), { sub: "to a [[models]] backend" }),
+    card("Relayed", fmt.int(relayed.reduce((sum, [, n]) => sum + n, 0)), { sub: relayed.map(([host, n]) => `${host} ${fmt.int(n)}`).join(" · ") || null }));
+
+  const lists = Object.entries(LIST_LABEL).map(([name, [label, where]]) => {
+    const last = seen.lists[name];
+    let result = h("span", { class: "muted" }, "not fetched since the router started");
+    if (last) {
+      result = last.result === "rewritten"
+        ? badge(`${fmt.int(last.added)} added`, "ok")
+        : last.result === "unchanged"
+          ? badge("passed through unchanged", "warn")
+          : badge(`HTTP ${last.status}`, "err");
+    }
+    return h("tr", null,
+      h("td", null, label, h("div", { class: "sub mono" }, where)),
+      h("td", null, result,
+        last && last.result === "unchanged"
+          ? h("div", { class: "sub" }, "Its shape was not the one expected, or it listed every model already.")
+          : null),
+      h("td", { class: "nowrap" }, last ? rel(last.at) : "–"));
+  });
+
+  const leaves = data.leaves.map((leaf) => h("tr", null,
+    h("td", { class: "mono" }, leaf.host),
+    h("td", { class: "nowrap" }, leaf.issued_on),
+    h("td", { class: "nowrap" }, leaf.renew_on)));
+
+  const peers = seen.peers.map((peer) => h("tr", null,
+    h("td", { class: "mono" }, peer.ip),
+    h("td", { class: "nowrap" }, rel(peer.last_seen)),
+    h("td", { class: "num" }, fmt.int(peer.connections)),
+    h("td", { class: "num" }, peer.refused ? badge(fmt.int(peer.refused), "err") : "0")));
+
+  return [
+    failed,
+    interceptSetup(data, status, failed),
+    panel("Switch", [toggle],
+      h("p", null, on
+        ? badge("on", "ok")
+        : badge("off: every host tunnelled", "warn"),
+        " ",
+        h("span", { class: "note" }, on
+          ? "api.anthropic.com and claude.ai are terminated; open connections close within a second of turning it off."
+          : "Nothing is terminated; the router only tunnels.")),
+      refused.length ? [table(["Host", "Why"], refused), clear] : null),
+    panel("Listener", null, cards),
+    panel("Model lists", null,
+      h("p", { class: "note" }, "The [[models]] rows each picker gains, from its last answer."),
+      table(["List", "Last answer", "When"], lists)),
+    panel("Certificate authority", [caDownload(failed)],
+      h("dl", { class: "facts" },
+        fact("Directory", h("span", { class: "mono" }, data.ca.dir)),
+        fact("SHA-256", h("span", { class: "mono" }, data.ca.sha256))),
+      h("p", { class: "note" }, "Compare the fingerprint with the one a trust store shows after installing the file."),
+      table(["Leaf", "Issued", "Replaced from"], leaves, { empty: "No leaf issued yet: nothing has been terminated since the router started." })),
+    panel("Peers", null,
+      table(["Address", "Last seen", ["Connections", "num"], ["Refused", "num"]], peers, { empty: "Nothing has connected since the router started." })),
+  ];
+}
+
 // ---------------------------------------------------------------- tools
 
 function tools(view) {
@@ -2137,6 +2413,8 @@ async function loadEnv(box) {
   replace(box,
     h("div", { class: "controls" }, switcher),
     shown,
+    h("p", { class: "note" }, "Or, on the router's machine, start Claude Code with them once the router answers; whatever follows goes to claude:"),
+    snippet(env.launcher),
     h("p", { class: "note" }, `Base URL ${env.base_url}; this browser is ${env.viewer}. `,
       env.max_context_tokens
         ? ["CLAUDE_CODE_MAX_CONTEXT_TOKENS is the smallest context window the last probe found among configured models."]

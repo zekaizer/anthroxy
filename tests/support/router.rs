@@ -11,6 +11,8 @@ pub const TOKEN: &str = "router-test-token";
 /// A router serving `config` on an ephemeral loopback port.
 pub struct TestRouter {
     pub addr: SocketAddr,
+    /// The intercepting listener, when the configuration has one.
+    pub intercept: Option<SocketAddr>,
     pub http: reqwest::Client,
     pub reload: AppState,
     /// Where statistics go: a temporary directory unless the configuration
@@ -41,6 +43,7 @@ impl TestRouter {
         let stats_dir = config.stats.dir.clone();
         let server = Server::bind(&config).await.expect("server binds");
         let addr = server.local_addr();
+        let intercept = server.intercept_addr();
         let reload = server.state();
         let task = tokio::spawn(async move {
             server
@@ -49,6 +52,7 @@ impl TestRouter {
         });
         Self {
             addr,
+            intercept,
             http: reqwest::Client::new(),
             reload,
             stats_dir,

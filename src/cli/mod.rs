@@ -2,9 +2,11 @@
 //! declares the grammar and dispatches.
 
 mod check;
+mod claude;
 mod credential;
 mod env;
 mod init;
+mod intercept;
 mod models;
 mod serve;
 mod service;
@@ -82,6 +84,11 @@ pub enum Command {
     Env(env::EnvArgs),
     /// Install, remove or inspect the systemd user service (Linux)
     Service(service::ServiceArgs),
+    /// Manage the intercepting listener: its CA and its kill switch
+    Intercept(intercept::InterceptArgs),
+    /// Start Claude Code pointed at the router, with the variables `env`
+    /// prints; `--intercept` for the intercepting listener
+    Claude(claude::ClaudeArgs),
 }
 
 impl Cli {
@@ -135,6 +142,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Init(args) => init::run(&cli, args, &style),
         Command::Env(args) => env::run(&cli, args),
         Command::Service(args) => block_on(service::run(&cli, args, &style)),
+        Command::Intercept(args) => intercept::run(&cli, args, &style),
+        Command::Claude(args) => claude::run(&cli, args),
     }
 }
 

@@ -204,6 +204,12 @@ aliases = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
 [routing]
 # Where requests for an unlisted model go. Remove to reject them with 404.
 default_model = "local-default"
+
+# Claude Code's HTTPS proxy, for sessions that cannot take ANTHROPIC_BASE_URL
+# (the desktop app's SSH sessions): the subscription stays with Anthropic and
+# [[models]] are routed. Needs `anthroxy intercept init`; see docs/intercept.md.
+# [intercept]
+# listen = "127.0.0.1:8788"
 "##;
 
 /// The example with a freshly generated token in place.
@@ -254,6 +260,22 @@ mod tests {
         let config = Config::parse(&text, |_| None).unwrap_or_else(|e| panic!("{e}"));
         let emulate = config.backends["inhouse"].emulate.as_ref();
         assert_eq!(emulate.map(|key| key.preset.as_str()), Some("opencode"));
+    }
+
+    #[test]
+    fn the_commented_intercept_table_is_valid_once_uncommented() {
+        let (_, block) = EXAMPLE.split_once("# [intercept]\n").unwrap();
+        let block: Vec<&str> = block
+            .lines()
+            .map(|line| line.strip_prefix("# ").unwrap())
+            .collect();
+        let text = format!(
+            "{}\n[intercept]\n{}\n",
+            render("test-token"),
+            block.join("\n")
+        );
+        let config = Config::parse(&text, |_| None).unwrap_or_else(|e| panic!("{e}"));
+        assert!(config.intercept.unwrap().listen.ip().is_loopback());
     }
 
     #[test]

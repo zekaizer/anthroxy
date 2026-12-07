@@ -78,6 +78,12 @@ upstream_model = "claude-sonnet-5"
 
 [routing]
 default_model = "qwen"           # unknown model ids go here; omit to reject them with 404
+
+[intercept]                      # optional: Claude Code's HTTPS proxy (see the reference below)
+listen = "127.0.0.1:8788"        # the default; a LAN address lets other machines in
+# allow = ["192.168.1.0/24"]     # with a LAN address: the peers served besides loopback
+# ca_dir = "~/.config/anthroxy/intercept"
+# origins = { "api.anthropic.com" = "http://127.0.0.1:9000" }   # tests and mirrors
 ```
 
 ## Reference
@@ -328,12 +334,38 @@ default_model = "qwen"           # unknown model ids go here; omit to reject the
   `stats.retention` are deleted with the body log sweep. `count_tokens` and
   `/v1/models` are not counted.
 
+### Intercepting
+
+- `[intercept]` adds a second listener that Claude Code uses as its HTTPS proxy,
+  for sessions that cannot take `ANTHROPIC_BASE_URL`. Setup, what it does to
+  each request, and the kill switch are in [Intercepting](intercept.md).
+- `listen`: default `127.0.0.1:8788`. Any address is accepted. The listener
+  has no authentication, so on a non-loopback address everyone who reaches it
+  can use it as a proxy to any host and use the `[[models]]` backends on their
+  credentials; bind one only on a LAN you trust. `env --intercept` prints
+  `localhost` for an address that binds every interface.
+- `allow`: the peers served besides loopback ones, as addresses or CIDR
+  ranges (`"192.168.1.0/24"`, `"fd00::/8"`, `"192.168.1.50"`). A connection
+  from anyone else is answered 403 and closed, with a `WARN`. Empty, the
+  default, serves every peer. A reload applies it to the next connection.
+- `ca_dir` holds the CA `anthroxy intercept init` creates (`ca.pem`, and
+  `ca.key` owner-only) and the kill switch's `tunnel` file. Default
+  `~/.config/anthroxy/intercept`; a leading `~/` is the home directory. The
+  router does not start with `[intercept]` and no CA there, and `check` reports
+  it.
+- `origins` maps `api.anthropic.com` or `claude.ai` to another `http://` or
+  `https://` origin, which that host's relayed requests and tunnels go to
+  instead. It exists for tests and mirrors. Relayed requests use the
+  `[upstream]` connect timeout, `ca_certificate` and a backend `proxy` named for
+  the same origin, and no total timeout.
+
 ### Reloading
 
 - Edits take effect on `SIGHUP` (`kill -HUP <pid>`, `anthroxy service reload`,
   or the console's Reload button): models, backends, credentials, token, body
   capture and upstream settings swap atomically; in-flight requests finish on
-  the old configuration. `server.listen` and the log level and format need a
+  the old configuration. `server.listen`, `intercept.listen`, `intercept.ca_dir`,
+  adding or removing `[intercept]`, and the log level and format need a
   restart instead, and a reload that changes one of them says so. So does a new
   value in a variable or the `env` file, without being reported: a process keeps
   the environment it started with. A file that fails to load leaves the running

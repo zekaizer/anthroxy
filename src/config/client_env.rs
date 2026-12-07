@@ -20,16 +20,44 @@ pub enum EnvFormat {
 pub fn host(config: &Config, explicit: Option<&str>) -> String {
     explicit
         .map(bracket_ipv6)
-        .unwrap_or_else(|| match config.server.listen.ip() {
-            ip if ip.is_unspecified() => "localhost".to_owned(),
-            ip => bracket_ipv6(&ip.to_string()),
-        })
+        .unwrap_or_else(|| listen_host(config.server.listen))
+}
+
+/// The host a client on this machine reaches `listen` at: `localhost` when
+/// it binds every interface.
+fn listen_host(listen: std::net::SocketAddr) -> String {
+    match listen.ip() {
+        ip if ip.is_unspecified() => "localhost".to_owned(),
+        ip => bracket_ipv6(&ip.to_string()),
+    }
 }
 
 /// `http://<host>:<listen port>`.
 pub fn base_url(config: &Config, host: &str) -> String {
     format!("http://{host}:{}", config.server.listen.port())
 }
+
+/// The `anthroxy claude` command line for the router reading `config_path`:
+/// `--config` only when that is not the default file, quoted for a POSIX
+/// shell.
+pub fn launcher(config_path: Option<&std::path::Path>, intercept: bool) -> String {
+    let config = config_path
+        .filter(|path| *path != super::default_path())
+        .map(|path| format!(" --config {}", sh_quote(&path.display().to_string())))
+        .unwrap_or_default();
+    let mode = if intercept { " --intercept" } else { "" };
+    format!("anthroxy{config} claude{mode}")
+}
+
+/// Every variable [`vars`] can set: what a session meant for the
+/// intercepting listener must not inherit.
+pub const GATEWAY_NAMES: [&str; 5] = [
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+    "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
+    "ANTHROPIC_MODEL",
+];
 
 /// The variables, in output order. Fails only when `/v1` needs a token that
 /// is in a variable it cannot read.
@@ -54,6 +82,47 @@ pub fn vars(
     ));
     vars.push(("ANTHROPIC_MODEL", default_model));
     Ok(vars)
+}
+
+/// `HTTPS_PROXY` at the intercepting listener and `NODE_EXTRA_CA_CERTS` at
+/// its CA; `None` without `[intercept]`.
+pub fn intercept_vars(config: &Config) -> Option<Vec<(&'static str, String)>> {
+    let intercept = config.intercept.as_ref()?;
+    Some(vec![
+        (
+            "HTTPS_PROXY",
+            format!(
+                "http://{}:{}",
+                listen_host(intercept.listen),
+                intercept.listen.port()
+            ),
+        ),
+        (
+            "NODE_EXTRA_CA_CERTS",
+            intercept
+                .ca_dir
+                .join(crate::intercept::ca::CERT_FILE)
+                .display()
+                .to_string(),
+        ),
+    ])
+}
+
+/// [`render`] for [`intercept_vars`].
+pub fn render_intercept(vars: &[(&str, String)], format: EnvFormat) -> String {
+    match format {
+        EnvFormat::Sh => {
+            let mut out =
+                String::from("# Send Claude Code through anthroxy's intercepting listener\n");
+            for (name, value) in vars {
+                out.push_str(&format!("export {name}={}\n", sh_quote(value)));
+            }
+            out.push_str("# A desktop app's SSH session reads these from the remote\n");
+            out.push_str("# ~/.claude/settings.json: use --format json there.\n");
+            out
+        }
+        _ => render(vars, format, false),
+    }
 }
 
 /// `wsl_localhost` adds the note that the Windows host needs the
@@ -133,6 +202,42 @@ mod tests {
             format,
             false,
         )
+    }
+
+    #[test]
+    fn the_intercept_proxy_is_localhost_when_the_listener_binds_every_interface() {
+        let proxy = |listen: &str| {
+            let text = format!(
+                "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\n[intercept]\nlisten = \"{listen}\"\n"
+            );
+            let config = Config::parse(&text, |_| None).unwrap();
+            intercept_vars(&config).unwrap()[0].1.clone()
+        };
+        assert_eq!(proxy("0.0.0.0:8788"), "http://localhost:8788");
+        assert_eq!(proxy("[::]:8788"), "http://localhost:8788");
+        assert_eq!(proxy("192.168.1.21:8788"), "http://192.168.1.21:8788");
+        assert_eq!(proxy("[::1]:8788"), "http://[::1]:8788");
+    }
+
+    #[test]
+    fn the_launcher_names_a_file_only_off_the_default_and_quotes_it() {
+        assert_eq!(launcher(None, false), "anthroxy claude");
+        assert_eq!(
+            launcher(Some(&super::super::default_path()), true),
+            "anthroxy claude --intercept"
+        );
+        assert_eq!(
+            launcher(Some(std::path::Path::new("/srv/it's here/a.toml")), false),
+            r"anthroxy --config '/srv/it'\''s here/a.toml' claude"
+        );
+    }
+
+    #[test]
+    fn gateway_names_hold_every_variable_vars_sets() {
+        let config = config("127.0.0.1:8787");
+        for (name, _) in vars(&config, "http://x").unwrap() {
+            assert!(GATEWAY_NAMES.contains(&name), "{name}");
+        }
     }
 
     #[test]

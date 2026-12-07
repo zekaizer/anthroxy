@@ -192,6 +192,69 @@ fn decoders_survive_arbitrary_documents() {
     }
 }
 
+/// The two model lists the intercepting listener rewrites (ADR-0023), with
+/// random values where the rewrite looks.
+#[test]
+fn the_model_list_rewrites_survive_arbitrary_answers() {
+    use anthroxy::intercept::augment::{self, Row};
+    let rows = [Row {
+        id: "m".to_owned(),
+        name: "M".to_owned(),
+        description: "d".to_owned(),
+    }];
+    let mut rng = Rng(0x2026_1207);
+    for _ in 0..10_000u32 {
+        let random = value(&mut rng, 3);
+        for text in [
+            random.clone(),
+            format!("{{\"additional_model_options\":{random}}}"),
+            format!("{{\"model_selector_config\":{random}}}"),
+            format!("{{\"model_selector_config\":[{{\"id\":\"ccd\",\"models\":{random}}}]}}"),
+            format!(
+                "{{\"model_selector_config\":[{{\"id\":{},\"models\":[{random}]}}]}}",
+                rng.pick(&ATOMS)
+            ),
+        ] {
+            let _ = augment::bootstrap(text.as_bytes(), &rows);
+            let _ = augment::app_start(text.as_bytes(), &rows);
+        }
+    }
+}
+
+#[test]
+fn a_plain_http_head_from_a_client_is_parsed_or_refused() {
+    use anthroxy::intercept::plain;
+    const PIECES: [&str; 16] = [
+        "GET ",
+        "CONNECT ",
+        "http://",
+        "https://",
+        "a",
+        "[::1]",
+        ":",
+        "80",
+        "99999",
+        "/",
+        "?q",
+        "@",
+        " HTTP/1.1",
+        "\r\n",
+        "Connection: x, y",
+        "Host:",
+    ];
+    let mut rng = Rng(0x2026_1208);
+    for _ in 0..20_000u32 {
+        let head: String = (0..rng.upto(12) + 1).map(|_| *rng.pick(&PIECES)).collect();
+        if let Some(forward) = plain::forward(&head) {
+            assert!(
+                forward.head.ends_with("Connection: close\r\n\r\n"),
+                "{head:?}"
+            );
+            assert!(forward.target.rsplit_once(':').is_some(), "{head:?}");
+        }
+    }
+}
+
 #[test]
 fn a_stream_of_arbitrary_frames_translates() {
     let mut rng = Rng(0x1234_5678_9abc_def0);

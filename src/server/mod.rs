@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 
 use crate::config::Config;
 
+pub(crate) use accept::{accept, http1, stopped};
 pub use auth::ClientToken;
 pub use error::RouterError;
 pub use request_id::RequestId;
@@ -53,6 +54,8 @@ pub enum ServerBuildError {
         #[source]
         source: std::io::Error,
     },
+    #[error("intercept: {0}")]
+    Intercept(#[from] crate::intercept::ca::CaError),
     #[error("cannot listen on {addr}: {source}")]
     Listen {
         addr: SocketAddr,
@@ -77,6 +80,8 @@ pub struct Server {
     listener: TcpListener,
     app: Router,
     state: AppState,
+    /// The intercepting listener; its runtime is in `state`.
+    intercept: Option<TcpListener>,
     head_timeout: std::time::Duration,
     max_connections: usize,
 }
@@ -85,18 +90,35 @@ impl Server {
     /// Builds the first snapshot from `config` and binds `server.listen`.
     pub async fn bind(config: &Config) -> Result<Self, ServerBuildError> {
         let listen = config.server.listen;
-        let state = AppState::new(Snapshot::from_config(config)?, listen);
-        let listener =
-            TcpListener::bind(listen)
+        let mut state = AppState::new(Snapshot::from_config(config)?, listen);
+        let bind = |addr: SocketAddr| async move {
+            TcpListener::bind(addr)
                 .await
-                .map_err(|source| ServerBuildError::Listen {
-                    addr: listen,
-                    source,
-                })?;
+                .map_err(|source| ServerBuildError::Listen { addr, source })
+        };
+        let intercept = match &config.intercept {
+            Some(intercept) => {
+                let authority = crate::intercept::ca::Authority::load(&intercept.ca_dir)?;
+                let listener = bind(intercept.listen).await?;
+                state.intercept = Some(std::sync::Arc::new(crate::intercept::Runtime {
+                    listen: listener
+                        .local_addr()
+                        .expect("bound listener has an address"),
+                    ca_dir: intercept.ca_dir.clone(),
+                    authority,
+                    switch: crate::intercept::switch::Switch::new(intercept.ca_dir.clone()),
+                    monitor: crate::intercept::monitor::Monitor::default(),
+                }));
+                Some(listener)
+            }
+            None => None,
+        };
+        let listener = bind(listen).await?;
         Ok(Self {
             listener,
             app: routes::build(state.clone()),
             state,
+            intercept,
             head_timeout: HEAD_TIMEOUT,
             max_connections: MAX_CONNECTIONS,
         })
@@ -127,6 +149,11 @@ impl Server {
             .expect("bound listener has an address")
     }
 
+    /// The address the intercepting listener is bound to, when there is one.
+    pub fn intercept_addr(&self) -> Option<SocketAddr> {
+        self.state.intercept.as_ref().map(|runtime| runtime.listen)
+    }
+
     /// Handle for reloading and for reading the current snapshot.
     pub fn state(&self) -> AppState {
         self.state.clone()
@@ -143,19 +170,46 @@ impl Server {
         grace: std::time::Duration,
     ) {
         let pruner = tokio::spawn(prune_loop(self.state.clone()));
-        let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
-        let drained = accept::serve(
+        let (stopping, stopped) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            shutdown.await;
+            stopping.send_replace(true);
+        });
+        let intercept = match (self.intercept, &self.state.intercept) {
+            (Some(listener), Some(runtime)) => {
+                let context = crate::intercept::listener::Context {
+                    runtime: runtime.clone(),
+                    app: routes::build_intercept(self.state.clone()),
+                    state: self.state.clone(),
+                    head_timeout: self.head_timeout,
+                };
+                Some(crate::intercept::listener::serve(
+                    listener,
+                    std::sync::Arc::new(context),
+                    self.max_connections,
+                    stopped.clone(),
+                ))
+            }
+            _ => None,
+        };
+        let main = accept::serve(
             self.listener,
             self.app,
             self.head_timeout,
             self.max_connections,
-            async move {
-                shutdown.await;
-                let _ = stopping.send(());
-            },
+            stopped.clone(),
         );
+        let drained = async move {
+            match intercept {
+                Some(intercept) => {
+                    tokio::join!(main, intercept);
+                }
+                None => main.await,
+            }
+        };
+        let mut stopped = stopped;
         let deadline = async move {
-            let _ = stopped.await;
+            accept::stopped(&mut stopped).await;
             tokio::time::sleep(grace).await;
         };
         tokio::pin!(drained);

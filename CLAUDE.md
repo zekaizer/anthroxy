@@ -7,7 +7,9 @@ one URL and can switch models mid-session.
 ## Fixed constraints
 
 - Language: Rust, edition 2024.
-- Ingress is always Claude Code speaking the Anthropic Messages API. Other
+- Ingress is Claude Code speaking the Anthropic Messages API, through
+  `ANTHROPIC_BASE_URL` or through its HTTPS proxy (`[intercept]`, ADR-0023),
+  and the desktop app's own requests to `claude.ai` on that proxy. Other
   clients are out of scope.
 - Runtime target: Windows 11 WSL2 (Ubuntu). Claude Code on the Windows host must
   reach it as well.
@@ -50,13 +52,18 @@ cargo fmt
     formats. `Translator` adapts an upstream byte stream.
   - `routing/` — model id/alias → backend + upstream model.
   - `credential/` — `CredentialSource` trait; fixed and command-backed sources.
+  - `intercept/` — the intercepting listener (ADR-0023): `CONNECT` handling and
+    tunnels, plain-HTTP forwarding, the CA and the leaves it issues, the kill
+    switch, what the listener saw for the console, relaying a request to its
+    host, and the rows added to the two model lists.
   - `upstream/` — backend registry, the dialect a route's requests are written
     in (a backend's keys over its preset), header translation and order, header
     command, retry policy, HTTP clients by transport, probe.
   - `server/` — axum app: accepting connections, request id span, client auth,
     handlers (`health`, `models`, `proxy`, `openai` for `kind = "openai"`
-    backends, `console/` for the web console's `/api/` routes with its page
-    under `console/assets/`), relay stream, pings on quiet event streams, error
+    backends, `intercept` for requests inside an intercepted connection,
+    `console/` for the web console's `/api/` routes with its page under
+    `console/assets/`), relay stream, pings on quiet event streams, error
     mapping, cutting what a stop leaves in flight.
   - `activity/` — in-memory record of exchanges in flight and recently finished,
     the unmatched model-name tally, hints read from upstream error bodies.
@@ -77,7 +84,7 @@ cargo fmt
   console and says where to look.
 - `tests/` — black-box tests:
   `proxy.rs`/`body_log.rs`/`openai.rs`/`emulate.rs`/`activity.rs`/`console.rs`/
-  `reload.rs` against a mock backend in `tests/support/`, `cli.rs` against the
+  `reload.rs`/`intercept.rs` against a mock backend in `tests/support/`, `cli.rs` against the
   binary, `fuzz.rs` over every decoder that reads bytes the router did not
   write.
 - `docs/adr/` — architecture decision records.
@@ -129,6 +136,9 @@ link or code span that does not fit are left as they are.
 - `docs/emulation.md` — read before changing what `emulate` accepts, how a
   preset is loaded or what it does to a request; it is the user-facing
   reference for every preset key.
+- `docs/intercept.md` — read before changing `intercept/`,
+  `server/handlers/intercept.rs` or what the intercepting listener does to a
+  request; it is the user-facing reference for `[intercept]` and its commands.
 - `docs/translation.md` — read before changing `ir/`, `openai/`, `translate/` or
   the Anthropic codecs: how an `openai` backend is served and what the IR is
   for.

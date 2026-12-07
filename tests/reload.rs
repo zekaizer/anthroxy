@@ -70,7 +70,7 @@ upstream_model = "other-v2"
     let report = router.reload.apply(&parse(&new_config)).unwrap();
     assert_eq!(report.models, 2);
     assert_eq!(report.backends, 2);
-    assert!(!report.listen_changed);
+    assert!(report.restart_needed.is_empty());
 
     // Old token is gone, new one works, the model table is the new one.
     assert_eq!(list_models(&router, TOKEN).await.0, 401);
@@ -162,9 +162,73 @@ async fn reload_reports_a_changed_listen_address() {
     let moved = config_with_backend(&upstream.url(), "")
         .replace("listen = \"127.0.0.1:0\"", "listen = \"127.0.0.1:9\"");
     let report = router.reload.apply(&parse(&moved)).unwrap();
-    assert!(report.listen_changed);
+    assert_eq!(report.restart_needed, ["server.listen"]);
     // Still answering on the original socket.
     assert_eq!(list_models(&router, TOKEN).await.0, 200);
+}
+
+#[tokio::test]
+async fn reload_reports_a_changed_intercept_listener() {
+    let upstream = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    anthroxy::intercept::ca::init(ca.path()).unwrap();
+    let with = |listen: &str| {
+        config_with_backend(
+            &upstream.url(),
+            &format!(
+                "[intercept]\nlisten = \"{listen}\"\nca_dir = \"{}\"\n",
+                ca.path().display()
+            ),
+        )
+    };
+    let router = TestRouter::start(&with("127.0.0.1:0")).await;
+    let needed = |text: &str| router.reload.apply(&parse(text)).unwrap().restart_needed;
+    assert!(needed(&with("127.0.0.1:0")).is_empty());
+    assert_eq!(
+        needed(&with("127.0.0.1:9")),
+        ["[intercept] listen or ca_dir"]
+    );
+    assert_eq!(
+        needed(&config_with_backend(&upstream.url(), "")),
+        ["[intercept] listen or ca_dir"]
+    );
+}
+
+#[tokio::test]
+async fn a_restart_refuses_an_intercept_address_it_cannot_bind() {
+    let upstream = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    anthroxy::intercept::ca::init(ca.path()).unwrap();
+    let with = |listen: &str| {
+        config_with_backend(
+            &upstream.url(),
+            &format!(
+                "[intercept]\nlisten = \"{listen}\"\nca_dir = \"{}\"\n",
+                ca.path().display()
+            ),
+        )
+    };
+    let router = TestRouter::start(&with("127.0.0.1:0")).await;
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = taken.local_addr().unwrap().to_string();
+    let next = with(&taken);
+    router.reload.set_loader(
+        "test.toml".into(),
+        Arc::new(move || {
+            Ok(Loaded {
+                config: parse(&next),
+                restart_needed: Vec::new(),
+            })
+        }),
+    );
+
+    let state = router.reload.clone();
+    let gate = tokio::task::spawn_blocking(move || state.restart())
+        .await
+        .unwrap();
+
+    let error = gate.expect_err("the gate refuses an address in use");
+    assert!(error.contains(&taken), "{error}");
 }
 
 #[tokio::test]

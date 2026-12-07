@@ -221,6 +221,19 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
     }
 
+    if let Some(intercept) = &config.intercept {
+        for (host, url) in &intercept.origins {
+            let field = format!("intercept.origins.{}", short(host));
+            if !crate::intercept::HOSTS.contains(&host.as_str()) {
+                problems.push(format!(
+                    "{field}: not an intercepted host; use {}",
+                    crate::intercept::HOSTS.join(", ")
+                ));
+            }
+            check_url(&field, url, &mut problems);
+        }
+    }
+
     check_proxies_per_origin(config, &mut problems);
 
     let mut seen = HashSet::new();
