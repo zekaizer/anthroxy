@@ -83,16 +83,14 @@ impl Snapshot {
 pub struct ReloadReport {
     pub backends: usize,
     pub models: usize,
-    /// The new file names a different `server.listen`; that needs a restart.
-    pub listen_changed: bool,
-    /// The new file adds, removes or moves the intercepting listener or its
-    /// CA directory; that needs a restart.
-    pub intercept_changed: bool,
+    /// The addresses and directories in the new file that differ from what
+    /// this process bound at startup, which need a restart.
+    pub restart_needed: Vec<String>,
 }
 
 /// Produces the configuration a reload applies, with the settings in it
 /// that differ from what this process installed at startup and cannot change
-/// without a restart (`server.listen` is detected by [`AppState::apply`]).
+/// without a restart (the listeners are compared by [`AppState::apply`]).
 pub type Loader = Arc<dyn Fn() -> anyhow::Result<Loaded> + Send + Sync>;
 
 pub struct Loaded {
@@ -132,12 +130,39 @@ pub struct ReloadEvent {
     pub outcome: ReloadOutcome,
 }
 
-/// What of `[intercept]` a reload cannot change.
-fn installed_intercept(config: &Config) -> Option<(SocketAddr, PathBuf)> {
-    config
-        .intercept
-        .as_ref()
-        .map(|intercept| (intercept.listen, intercept.ca_dir.clone()))
+/// What this process bound at startup, which a reload cannot change.
+#[derive(Clone)]
+struct Installed {
+    listen: SocketAddr,
+    intercept: Option<(SocketAddr, PathBuf)>,
+}
+
+impl Installed {
+    fn new(config: &Config, listen: SocketAddr) -> Self {
+        Self {
+            listen,
+            intercept: Self::intercept(config),
+        }
+    }
+
+    fn intercept(config: &Config) -> Option<(SocketAddr, PathBuf)> {
+        config
+            .intercept
+            .as_ref()
+            .map(|intercept| (intercept.listen, intercept.ca_dir.clone()))
+    }
+
+    /// The settings in `config` that differ from what is installed.
+    fn restart_needed(&self, config: &Config) -> Vec<String> {
+        let mut needed = Vec::new();
+        if config.server.listen != self.listen {
+            needed.push("server.listen".to_owned());
+        }
+        if Self::intercept(config) != self.intercept {
+            needed.push("[intercept] listen or ca_dir".to_owned());
+        }
+        needed
+    }
 }
 
 /// Reload events kept for the console.
@@ -147,11 +172,7 @@ const RELOAD_HISTORY: usize = 20;
 #[derive(Clone)]
 pub struct AppState {
     current: Arc<RwLock<Arc<Snapshot>>>,
-    /// Address the process bound at startup; a reload cannot change it.
-    listen: SocketAddr,
-    /// The intercepting listener and CA directory installed at startup; a
-    /// reload cannot change them.
-    intercept: Option<(SocketAddr, PathBuf)>,
+    installed: Installed,
     /// Reported as `created_at` of every model.
     pub started_at: jiff::Timestamp,
     /// The file a reload reads, and how.
@@ -184,11 +205,10 @@ impl AppState {
                 restart_needed: Vec::new(),
             },
         };
-        let intercept = installed_intercept(&snapshot.config);
+        let installed = Installed::new(&snapshot.config, listen);
         Self {
             current: Arc::new(RwLock::new(Arc::new(snapshot))),
-            listen,
-            intercept,
+            installed,
             started_at: jiff::Timestamp::now(),
             source: Arc::new(RwLock::new(None)),
             reloads: Arc::new(Mutex::new(VecDeque::from([startup]))),
@@ -236,7 +256,7 @@ impl AppState {
             return Err(error.clone());
         }
         let listen = self.snapshot().config.server.listen;
-        if listen != self.listen {
+        if listen != self.installed.listen {
             std::net::TcpListener::bind(listen)
                 .map_err(|error| format!("cannot listen on {listen}: {error}"))?;
         }
@@ -317,13 +337,9 @@ impl AppState {
             Ok((report, loaded.restart_needed))
         });
         match applied {
-            Ok((report, mut restart_needed)) => {
-                if report.intercept_changed {
-                    restart_needed.insert(0, "[intercept] listen or ca_dir".to_owned());
-                }
-                if report.listen_changed {
-                    restart_needed.insert(0, "server.listen".to_owned());
-                }
+            Ok((report, loaded)) => {
+                let mut restart_needed = report.restart_needed;
+                restart_needed.extend(loaded);
                 tracing::info!(
                     config = %path.display(),
                     backends = report.backends,
@@ -360,7 +376,7 @@ impl AppState {
 
     /// The address this process listens on.
     pub fn listen(&self) -> SocketAddr {
-        self.listen
+        self.installed.listen
     }
 
     /// Model lists from the console's last probe, by backend name.
@@ -393,8 +409,7 @@ impl AppState {
         let report = ReloadReport {
             backends: snapshot.registry.backends().len(),
             models: snapshot.registry.routes().len(),
-            listen_changed: config.server.listen != self.listen,
-            intercept_changed: installed_intercept(config) != self.intercept,
+            restart_needed: self.installed.restart_needed(config),
         };
         *self
             .current

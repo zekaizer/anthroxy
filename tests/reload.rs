@@ -70,7 +70,7 @@ upstream_model = "other-v2"
     let report = router.reload.apply(&parse(&new_config)).unwrap();
     assert_eq!(report.models, 2);
     assert_eq!(report.backends, 2);
-    assert!(!report.listen_changed);
+    assert!(report.restart_needed.is_empty());
 
     // Old token is gone, new one works, the model table is the new one.
     assert_eq!(list_models(&router, TOKEN).await.0, 401);
@@ -162,7 +162,7 @@ async fn reload_reports_a_changed_listen_address() {
     let moved = config_with_backend(&upstream.url(), "")
         .replace("listen = \"127.0.0.1:0\"", "listen = \"127.0.0.1:9\"");
     let report = router.reload.apply(&parse(&moved)).unwrap();
-    assert!(report.listen_changed);
+    assert_eq!(report.restart_needed, ["server.listen"]);
     // Still answering on the original socket.
     assert_eq!(list_models(&router, TOKEN).await.0, 200);
 }
@@ -182,27 +182,15 @@ async fn reload_reports_a_changed_intercept_listener() {
         )
     };
     let router = TestRouter::start(&with("127.0.0.1:0")).await;
-    assert!(
-        !router
-            .reload
-            .apply(&parse(&with("127.0.0.1:0")))
-            .unwrap()
-            .intercept_changed
+    let needed = |text: &str| router.reload.apply(&parse(text)).unwrap().restart_needed;
+    assert!(needed(&with("127.0.0.1:0")).is_empty());
+    assert_eq!(
+        needed(&with("127.0.0.1:9")),
+        ["[intercept] listen or ca_dir"]
     );
-    assert!(
-        router
-            .reload
-            .apply(&parse(&with("127.0.0.1:9")))
-            .unwrap()
-            .intercept_changed
-    );
-    let without = config_with_backend(&upstream.url(), "");
-    assert!(
-        router
-            .reload
-            .apply(&parse(&without))
-            .unwrap()
-            .intercept_changed
+    assert_eq!(
+        needed(&config_with_backend(&upstream.url(), "")),
+        ["[intercept] listen or ca_dir"]
     );
 }
 
