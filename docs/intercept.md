@@ -88,7 +88,8 @@ even where it is trusted.
   Local Machine Root store. A desktop app on another machine reaches the
   listener directly when `listen` is an address on their shared LAN, with
   the system proxy at `https=<that address>:8788`; it has no
-  authentication, so anyone on that LAN can use it too. A loopback listener
+  authentication, so anyone on that LAN can use it too unless `allow` names
+  the peers served, for example `allow = ["192.168.1.0/24"]`. A loopback listener
   is reached through a tunnel instead, for example
   `ssh -N -L 8788:127.0.0.1:8788 dev` with the system proxy at
   `https=127.0.0.1:8788`. Name the scheme, so that the plain HTTP of every

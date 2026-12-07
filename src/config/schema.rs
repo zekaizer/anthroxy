@@ -150,9 +150,21 @@ pub struct InterceptConfig {
     /// An origin to reach in place of an intercepted host, by host name.
     #[serde(default)]
     pub origins: BTreeMap<String, String>,
+    /// The peers served besides loopback ones; empty serves every peer.
+    #[serde(default)]
+    pub allow: Vec<super::AddrRange>,
 }
 
 impl InterceptConfig {
+    /// Whether a connection from `peer` is served: a loopback peer always,
+    /// another when `allow` is empty or has a range holding it.
+    pub fn permits(&self, peer: std::net::IpAddr) -> bool {
+        let peer = peer.to_canonical();
+        peer.is_loopback()
+            || self.allow.is_empty()
+            || self.allow.iter().any(|range| range.contains(peer))
+    }
+
     pub fn default_listen() -> SocketAddr {
         "127.0.0.1:8788".parse().expect("valid literal")
     }

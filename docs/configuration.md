@@ -81,6 +81,7 @@ default_model = "qwen"           # unknown model ids go here; omit to reject the
 
 [intercept]                      # optional: Claude Code's HTTPS proxy (see the reference below)
 listen = "127.0.0.1:8788"        # the default; a LAN address lets other machines in
+# allow = ["192.168.1.0/24"]     # with a LAN address: the peers served besides loopback
 # ca_dir = "~/.config/anthroxy/intercept"
 # origins = { "api.anthropic.com" = "http://127.0.0.1:9000" }   # tests and mirrors
 ```
@@ -343,6 +344,10 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   can use it as a proxy to any host and use the `[[models]]` backends on their
   credentials; bind one only on a LAN you trust. `env --intercept` prints
   `localhost` for an address that binds every interface.
+- `allow`: the peers served besides loopback ones, as addresses or CIDR
+  ranges (`"192.168.1.0/24"`, `"fd00::/8"`, `"192.168.1.50"`). A connection
+  from anyone else is answered 403 and closed, with a `WARN`. Empty, the
+  default, serves every peer. A reload applies it to the next connection.
 - `ca_dir` holds the CA `anthroxy intercept init` creates (`ca.pem`, and
   `ca.key` owner-only) and the kill switch's `tunnel` file. Default
   `~/.config/anthroxy/intercept`; a leading `~/` is the home directory. The

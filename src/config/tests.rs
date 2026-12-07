@@ -1726,6 +1726,43 @@ fn intercept_ca_dir_expands_the_home_directory() {
 }
 
 #[test]
+fn intercept_allow_lists_ranges_and_loopback_is_always_permitted() {
+    let c = parse(&format!(
+        "{MINIMAL}\n[intercept]\nallow = [\"192.168.1.0/24\", \"fd00::/8\"]\n"
+    ))
+    .unwrap();
+    let intercept = c.intercept.unwrap();
+    let permits = |peer: &str| intercept.permits(peer.parse().unwrap());
+    assert!(permits("192.168.1.20"));
+    assert!(permits("fd00::9"));
+    assert!(permits("127.0.0.1") && permits("::1") && permits("::ffff:127.0.0.1"));
+    assert!(!permits("192.168.2.20"));
+    assert!(!permits("10.0.0.1"));
+
+    let open = parse(&format!("{MINIMAL}\n[intercept]\n"))
+        .unwrap()
+        .intercept
+        .unwrap();
+    assert!(
+        open.permits("203.0.113.9".parse().unwrap()),
+        "no list serves everyone"
+    );
+}
+
+#[test]
+fn an_intercept_allow_entry_that_is_not_a_range_is_an_error() {
+    let error = parse(&format!(
+        "{MINIMAL}\n[intercept]\nallow = [\"10.0.0.0/40\"]\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("10.0.0.0/40") && error.contains("allow"),
+        "{error}"
+    );
+}
+
+#[test]
 fn intercept_listen_may_be_any_address() {
     for listen in ["0.0.0.0:8788", "192.168.1.21:8788", "[::1]:8788"] {
         let c = parse(&format!("{MINIMAL}\n[intercept]\nlisten = \"{listen}\"\n")).unwrap();

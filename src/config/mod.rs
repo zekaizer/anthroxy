@@ -4,6 +4,7 @@
 //! string value is replaced with the environment variable `NAME`; `$${NAME}`
 //! yields a literal `${NAME}`. Keys and comments are never expanded.
 
+mod addr_range;
 mod byte_size;
 pub mod client_env;
 mod credential_header;
@@ -29,6 +30,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+pub use addr_range::AddrRange;
 pub use credential_header::{CredentialHeader, X_API_KEY};
 pub use drop_headers::{CLAUDE_CODE_PRESET, DropHeaders, HeaderPattern, PatternError};
 pub use emulate::EmulateConfig;

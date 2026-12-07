@@ -77,7 +77,10 @@ replaces it on update.
   system proxy carry none it could check. Its address defaults to loopback
   and may be any other, so that a desktop app on the same LAN reaches it
   directly; who can reach that address is the operator's choice, unlike
-  `v1_auth = "none"` (ADR-0016), which stays loopback-only.
+  `v1_auth = "none"` (ADR-0016), which stays loopback-only. `intercept.allow`
+  narrows it to a list of address ranges in CIDR form: a connection from
+  outside them is answered 403 and closed before its request is read.
+  Loopback peers are always allowed, and with no list every peer is.
 - Two hosts are intercepted: `api.anthropic.com`, which Claude Code calls, and
   `claude.ai`, which the desktop app calls. A `CONNECT` to either on port 443
   is terminated by the router with a leaf certificate for that name. Every

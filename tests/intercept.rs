@@ -391,6 +391,27 @@ async fn an_oversized_request_head_is_a_431() {
 }
 
 #[tokio::test]
+async fn an_allow_list_still_serves_a_loopback_peer() {
+    let echo = echo_server().await;
+    let ca = tempfile::tempdir().unwrap();
+    anthroxy::intercept::ca::init(ca.path()).unwrap();
+    let router = TestRouter::start(&config_with_backend(
+        "http://127.0.0.1:9",
+        &format!(
+            "[intercept]\nlisten = \"127.0.0.1:0\"\nca_dir = \"{}\"\nallow = [\"10.0.0.0/8\"]\n",
+            ca.path().display()
+        ),
+    ))
+    .await;
+
+    let mut stream = connect(router.intercept.unwrap(), &echo.to_string())
+        .await
+        .unwrap();
+
+    assert_eq!(round_trip(&mut stream, b"through").await, b"through");
+}
+
+#[tokio::test]
 async fn only_connect_is_accepted() {
     let ca = tempfile::tempdir().unwrap();
     let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;

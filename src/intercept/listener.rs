@@ -76,6 +76,20 @@ async fn connection(
     context: &Arc<Context>,
     stop: watch::Receiver<bool>,
 ) {
+    let permitted = context
+        .state
+        .snapshot()
+        .config
+        .intercept
+        .as_ref()
+        .is_none_or(|intercept| intercept.permits(peer.ip()));
+    if !permitted {
+        tracing::warn!(%peer, "refused a connection from outside intercept.allow");
+        let _ = stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await;
+        return;
+    }
     let head = match tokio::time::timeout(context.head_timeout, read_head(&mut stream)).await {
         Ok(Ok(head)) => head,
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
