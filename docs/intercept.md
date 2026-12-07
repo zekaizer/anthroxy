@@ -31,8 +31,11 @@ anthroxy env --intercept --format json   # HTTPS_PROXY and NODE_EXTRA_CA_CERTS
 Put the printed `env` object in `~/.claude/settings.json`, or in a folder's
 `.claude/settings.local.json` for that folder only. Claude Code refuses these
 two variables from settings committed to a repository. Sessions started
-afterwards go through the router; a shell started by hand takes
-`anthroxy env --intercept` instead.
+afterwards go through the router. To try it without touching settings,
+`anthroxy claude --intercept [claude arguments]` starts one session with the
+two variables, after checking that the listener answers and the CA exists; it
+leaves out the gateway variables a shell may have kept from `anthroxy env`,
+which would take the session off the subscription.
 
 The router reads `ca.key` at start and fails to start without it. It installs
 nothing in any trust store: Claude Code trusts the CA through

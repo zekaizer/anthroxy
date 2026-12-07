@@ -37,6 +37,16 @@ pub fn base_url(config: &Config, host: &str) -> String {
     format!("http://{host}:{}", config.server.listen.port())
 }
 
+/// Every variable [`vars`] can set: what a session meant for the
+/// intercepting listener must not inherit.
+pub const GATEWAY_NAMES: [&str; 5] = [
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+    "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
+    "ANTHROPIC_MODEL",
+];
+
 /// The variables, in output order. Fails only when `/v1` needs a token that
 /// is in a variable it cannot read.
 pub fn vars(
@@ -195,6 +205,14 @@ mod tests {
         assert_eq!(proxy("[::]:8788"), "http://localhost:8788");
         assert_eq!(proxy("192.168.1.21:8788"), "http://192.168.1.21:8788");
         assert_eq!(proxy("[::1]:8788"), "http://[::1]:8788");
+    }
+
+    #[test]
+    fn gateway_names_hold_every_variable_vars_sets() {
+        let config = config("127.0.0.1:8787");
+        for (name, _) in vars(&config, "http://x").unwrap() {
+            assert!(GATEWAY_NAMES.contains(&name), "{name}");
+        }
     }
 
     #[test]

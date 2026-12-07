@@ -60,6 +60,7 @@ $EDITOR ~/.config/anthroxy/config.toml
 anthroxy check           # validates the file and probes every backend
 anthroxy serve           # starts the router (Ctrl-C to stop)
 anthroxy env             # prints the variables Claude Code needs
+anthroxy claude          # or: starts Claude Code with them, once the router answers
 ```
 
 A configuration with one local backend and one model is enough to start:
@@ -147,6 +148,7 @@ See [The web console](docs/console.md).
 | `models` | The model table: id, backend, upstream name, picker label, aliases. |
 | `init [--force] [--stdout]` | Write (or print) a commented configuration with a fresh random token. |
 | `env [--host H \| --intercept] [--format sh\|powershell\|json]` | Variables for Claude Code. |
+| `claude [--host H \| --intercept] [CLAUDE ARGS…]` | Start Claude Code with the variables `env` prints, once the router (or the intercepting listener) answers; the rest of the line goes to `claude`. |
 | `service install [--print] \| reload \| uninstall \| status` | systemd user service on Linux and WSL2. |
 | `intercept init \| on \| off \| status` | The intercepting listener's CA and kill switch; `env --intercept` prints its variables. |
 

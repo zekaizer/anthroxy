@@ -2174,7 +2174,9 @@ function interceptSetup(data, status, failed) {
     : setupStep("todo", "Point Claude Code at it",
       h("p", { class: "note" }, "In ", h("code", null, "~/.claude/settings.json"),
         " on this machine (for a desktop app's SSH session, on that remote machine). Sessions started afterwards use it:"),
-      snippet(JSON.stringify({ env: data.env }, null, 2)));
+      snippet(JSON.stringify({ env: data.env }, null, 2)),
+      h("p", { class: "note" }, "Or, without touching settings, one session at a time:"),
+      snippet("anthroxy claude --intercept"));
 
   const model = status.models[0] ? status.models[0].id : "<id>";
   const routed = seen.requests.routed
