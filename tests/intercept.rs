@@ -305,6 +305,50 @@ async fn the_tunnel_file_turns_interception_off_without_a_restart() {
 }
 
 #[tokio::test]
+async fn turning_interception_off_closes_a_terminated_connection() {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::ring};
+
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&origin.url(), &origin.url(), ca.path()).await;
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(
+            CertificateDer::from_pem_file(ca.path().join(anthroxy::intercept::ca::CERT_FILE))
+                .unwrap(),
+        )
+        .unwrap();
+    let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let stream = connect(router.intercept.unwrap(), "api.anthropic.com:443")
+        .await
+        .unwrap();
+    let mut stream = tokio_rustls::TlsConnector::from(Arc::new(tls))
+        .connect(ServerName::try_from("api.anthropic.com").unwrap(), stream)
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /v1/models HTTP/1.1\r\nhost: api.anthropic.com\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = vec![0; 64 * 1024];
+    let read = stream.read(&mut buf).await.unwrap();
+    assert!(buf[..read].starts_with(b"HTTP/1.1 200"), "served while on");
+
+    anthroxy::intercept::switch::set(ca.path(), false).unwrap();
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Ok(1..) = stream.read(&mut buf).await {}
+    })
+    .await;
+    assert!(closed.is_ok(), "the kept-alive connection closes");
+}
+
+#[tokio::test]
 async fn a_client_that_rejects_the_certificate_turns_its_host_into_a_tunnel() {
     let echo = echo_server().await;
     let origin = format!("http://{echo}");

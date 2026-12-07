@@ -83,13 +83,15 @@ even where it is trusted.
 ## The kill switch
 
 ```sh
-anthroxy intercept off      # every host tunnelled, from the next CONNECT on
+anthroxy intercept off      # every host tunnelled, within a second
 anthroxy intercept on       # terminated again
 anthroxy intercept status   # listener, CA, switch
 ```
 
-`off` creates a `tunnel` file in `ca_dir`, which every `CONNECT` checks; no
-restart and no change to Claude Code's settings. A client that aborts the
+`off` creates a `tunnel` file in `ca_dir`; no restart and no change to Claude
+Code's settings. Every `CONNECT` checks it, and every connection already
+terminated checks it each second and closes after the response in flight, so
+the client's next request opens a tunnel. A client that aborts the
 handshake with a TLS alert, for example because it stopped trusting the CA,
 switches its host to a tunnel on its own until the router restarts, with a
 `WARN` saying so.

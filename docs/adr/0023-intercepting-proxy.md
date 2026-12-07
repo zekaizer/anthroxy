@@ -108,7 +108,10 @@ replaces it on update.
 - A kill switch turns the listener into a plain tunnel for both hosts without
   any change to the configuration or to Claude Code's settings:
   - by hand: `anthroxy intercept off` creates a `tunnel` file in `ca_dir`,
-    `anthroxy intercept on` removes it, and every `CONNECT` reads it;
+    `anthroxy intercept on` removes it; every `CONNECT` reads it, and a
+    connection already terminated reads it each second and closes after the
+    response in flight, since a client keeps its connections open for
+    minutes;
   - on its own: when a client aborts the handshake with a TLS alert, for
     instance because it no longer trusts the CA, that host is tunnelled from
     then on until the router restarts, with a warning in the log.

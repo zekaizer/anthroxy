@@ -28,6 +28,9 @@ use crate::text::short;
 const MAX_HEAD: usize = 8 * 1024;
 /// How long a tunnel's far end may take to accept.
 const TUNNEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a terminated connection checks the switch; once it is off, the
+/// connection closes after the response in flight.
+const SWITCH_POLL: Duration = Duration::from_secs(1);
 
 /// What a connection needs besides its socket.
 pub struct Context {
@@ -230,8 +233,18 @@ async fn terminate(
     tokio::select! {
         _ = connection.as_mut() => return,
         () = stopped(&mut stop) => connection.as_mut().graceful_shutdown(),
+        () = switched_off(&context.switch, host) => connection.as_mut().graceful_shutdown(),
     }
     let _ = connection.await;
+}
+
+/// Resolves once `host` is no longer intercepted, checked every
+/// [`SWITCH_POLL`].
+async fn switched_off(switch: &Switch, host: &str) {
+    let mut poll = tokio::time::interval(SWITCH_POLL);
+    while switch.intercepts(host) {
+        poll.tick().await;
+    }
 }
 
 /// Resolves once `stop` turns true.
