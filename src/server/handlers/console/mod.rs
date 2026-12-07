@@ -4,6 +4,7 @@
 mod assets;
 mod env;
 mod health;
+mod intercept;
 mod probe;
 mod recordings;
 mod reload;
@@ -24,6 +25,10 @@ use crate::server::RequestId;
 
 pub use assets::{index, recordings_script, root, script, style};
 pub use env::env;
+pub use intercept::{
+    certificate as intercept_certificate, clear_refused as intercept_clear_refused, intercept,
+    switch as intercept_switch,
+};
 pub use probe::probe;
 pub use recordings::{
     file as recording_file, list as recordings, remove as remove_recording,

@@ -10,8 +10,9 @@ use crate::config::ModelConfig;
 /// code page and Claude Code on the web.
 pub const SURFACES: [&str; 3] = ["ccd", "code", "cc"];
 
-/// One of [`bootstrap`] and [`app_start`].
-pub type Augment = fn(&[u8], &[Row]) -> Option<Vec<u8>>;
+/// One of [`bootstrap`] and [`app_start`]: the rewritten answer and how many
+/// rows it gained, `None` when it gained none.
+pub type Augment = fn(&[u8], &[Row]) -> Option<(Vec<u8>, usize)>;
 
 /// One `[[models]]` entry as a picker shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +40,7 @@ impl Row {
 
 /// `GET /api/claude_cli/bootstrap`: `rows` appended to
 /// `additional_model_options`.
-pub fn bootstrap(body: &[u8], rows: &[Row]) -> Option<Vec<u8>> {
+pub fn bootstrap(body: &[u8], rows: &[Row]) -> Option<(Vec<u8>, usize)> {
     let mut document: Map<String, Value> = serde_json::from_slice(body).ok()?;
     let options = document
         .entry("additional_model_options")
@@ -55,12 +56,12 @@ pub fn bootstrap(body: &[u8], rows: &[Row]) -> Option<Vec<u8>> {
             "description": row.description,
         })
     });
-    (added > 0).then(|| serde_json::to_vec(&document).expect("serializes"))
+    (added > 0).then(|| (serde_json::to_vec(&document).expect("serializes"), added))
 }
 
 /// `GET /edge-api/bootstrap/<org>/app_start`: `rows` appended to each of
 /// [`SURFACES`] in `model_selector_config`.
-pub fn app_start(body: &[u8], rows: &[Row]) -> Option<Vec<u8>> {
+pub fn app_start(body: &[u8], rows: &[Row]) -> Option<(Vec<u8>, usize)> {
     let mut document: Map<String, Value> = serde_json::from_slice(body).ok()?;
     let surfaces = document.get_mut("model_selector_config")?.as_array_mut()?;
     let mut added = 0;
@@ -91,7 +92,7 @@ pub fn app_start(body: &[u8], rows: &[Row]) -> Option<Vec<u8>> {
             Value::Object(copy)
         });
     }
-    (added > 0).then(|| serde_json::to_vec(&document).expect("serializes"))
+    (added > 0).then(|| (serde_json::to_vec(&document).expect("serializes"), added))
 }
 
 /// Appends `make(row)` for each of `rows` whose id no entry of `list` holds
@@ -124,7 +125,7 @@ mod tests {
     }
 
     fn rewrite(f: Augment, body: &Value) -> Option<Value> {
-        f(body.to_string().as_bytes(), &rows()).map(|b| serde_json::from_slice(&b).unwrap())
+        f(body.to_string().as_bytes(), &rows()).map(|(b, _)| serde_json::from_slice(&b).unwrap())
     }
 
     #[test]

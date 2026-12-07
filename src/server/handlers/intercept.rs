@@ -15,6 +15,7 @@ use super::proxy;
 use crate::anthropic;
 use crate::intercept::augment::{self, Row};
 use crate::intercept::forward;
+use crate::intercept::monitor::ListResult;
 use crate::intercept::{API_HOST, APP_HOST, Intercepted};
 use crate::server::{AppState, RequestId, RouterError, Snapshot};
 use crate::text::short;
@@ -64,6 +65,9 @@ async fn serve(
             .and_then(|peek| peek.model)
             .is_some_and(|model| snapshot.registry.lookup(&model).is_some())
     {
+        if let Some(runtime) = &app.intercept {
+            runtime.monitor.routed();
+        }
         let request = Request::from_parts(parts, Body::from(body));
         return Ok(proxy::proxy(
             State(app.clone()),
@@ -74,18 +78,43 @@ async fn serve(
         .await);
     }
 
-    let list: Option<augment::Augment> = match (host, &parts.method) {
-        (API_HOST, &Method::GET) if path == "/api/claude_cli/bootstrap" => Some(augment::bootstrap),
-        (APP_HOST, &Method::GET) if is_app_start(path) => Some(augment::app_start),
+    let list: Option<(&'static str, augment::Augment)> = match (host, &parts.method) {
+        (API_HOST, &Method::GET) if path == "/api/claude_cli/bootstrap" => {
+            Some(("bootstrap", augment::bootstrap))
+        }
+        (APP_HOST, &Method::GET) if is_app_start(path) => Some(("app_start", augment::app_start)),
         _ => None,
     };
-    let rewrite = list.map(|list| {
+    let monitor = app.intercept.as_ref().map(|runtime| &runtime.monitor);
+    if let Some(monitor) = monitor {
+        monitor.relayed(host);
+    }
+    let rewrite = list.map(|(name, list)| {
         let rows = Row::from_models(&snapshot.config.models);
-        move |body: &[u8]| list(body, &rows)
+        move |body: &[u8]| {
+            let rewritten = list(body, &rows);
+            if let Some(monitor) = monitor {
+                monitor.list(
+                    name,
+                    match &rewritten {
+                        Some((_, added)) => ListResult::Rewritten { added: *added },
+                        None => ListResult::Unchanged,
+                    },
+                );
+            }
+            rewritten.map(|(body, _)| body)
+        }
     });
     let client = snapshot.upstream.http(Transport::default());
     let origin = crate::intercept::origin(snapshot.config.intercept.as_ref(), host);
-    forward::send(client, host, &origin, parts, body, rewrite).await
+    let response = forward::send(client, host, &origin, parts, body, rewrite).await?;
+    if let (Some(monitor), Some((name, _))) = (monitor, list)
+        && response.status() != http::StatusCode::OK
+    {
+        let status = response.status().as_u16();
+        monitor.list(name, ListResult::Status { status });
+    }
+    Ok(response)
 }
 
 /// `/edge-api/bootstrap/<org>/app_start`.

@@ -60,6 +60,12 @@ fn leading(bits: u128, width: u8, prefix: u8) -> u128 {
     bits.checked_shr(u32::from(width - prefix)).unwrap_or(0)
 }
 
+impl std::fmt::Display for AddrRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix)
+    }
+}
+
 impl<'de> Deserialize<'de> for AddrRange {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;

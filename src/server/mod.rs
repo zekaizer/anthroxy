@@ -80,12 +80,8 @@ pub struct Server {
     listener: TcpListener,
     app: Router,
     state: AppState,
-    /// The intercepting listener, its CA and the CA's directory.
-    intercept: Option<(
-        TcpListener,
-        crate::intercept::ca::Authority,
-        std::path::PathBuf,
-    )>,
+    /// The intercepting listener; its runtime is in `state`.
+    intercept: Option<TcpListener>,
     head_timeout: std::time::Duration,
     max_connections: usize,
 }
@@ -94,7 +90,7 @@ impl Server {
     /// Builds the first snapshot from `config` and binds `server.listen`.
     pub async fn bind(config: &Config) -> Result<Self, ServerBuildError> {
         let listen = config.server.listen;
-        let state = AppState::new(Snapshot::from_config(config)?, listen);
+        let mut state = AppState::new(Snapshot::from_config(config)?, listen);
         let bind = |addr: SocketAddr| async move {
             TcpListener::bind(addr)
                 .await
@@ -103,11 +99,17 @@ impl Server {
         let intercept = match &config.intercept {
             Some(intercept) => {
                 let authority = crate::intercept::ca::Authority::load(&intercept.ca_dir)?;
-                Some((
-                    bind(intercept.listen).await?,
+                let listener = bind(intercept.listen).await?;
+                state.intercept = Some(std::sync::Arc::new(crate::intercept::Runtime {
+                    listen: listener
+                        .local_addr()
+                        .expect("bound listener has an address"),
+                    ca_dir: intercept.ca_dir.clone(),
                     authority,
-                    intercept.ca_dir.clone(),
-                ))
+                    switch: crate::intercept::switch::Switch::new(intercept.ca_dir.clone()),
+                    monitor: crate::intercept::monitor::Monitor::default(),
+                }));
+                Some(listener)
             }
             None => None,
         };
@@ -149,11 +151,7 @@ impl Server {
 
     /// The address the intercepting listener is bound to, when there is one.
     pub fn intercept_addr(&self) -> Option<SocketAddr> {
-        self.intercept.as_ref().map(|(listener, ..)| {
-            listener
-                .local_addr()
-                .expect("bound listener has an address")
-        })
+        self.state.intercept.as_ref().map(|runtime| runtime.listen)
     }
 
     /// Handle for reloading and for reading the current snapshot.
@@ -177,11 +175,10 @@ impl Server {
             shutdown.await;
             stopping.send_replace(true);
         });
-        let intercept = match self.intercept {
-            Some((listener, authority, ca_dir)) => {
+        let intercept = match (self.intercept, &self.state.intercept) {
+            (Some(listener), Some(runtime)) => {
                 let context = crate::intercept::listener::Context {
-                    authority,
-                    switch: crate::intercept::switch::Switch::new(ca_dir),
+                    runtime: runtime.clone(),
                     app: routes::build_intercept(self.state.clone()),
                     state: self.state.clone(),
                     head_timeout: self.head_timeout,
@@ -193,7 +190,7 @@ impl Server {
                     stopped.clone(),
                 ))
             }
-            None => None,
+            _ => None,
         };
         let main = accept::serve(
             self.listener,

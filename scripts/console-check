@@ -21,7 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { argv, env, exit } from "node:process";
 
-const TABS = ["overview", "requests", "stats", "tools", "recordings"];
+const TABS = ["overview", "requests", "stats", "tools", "recordings", "intercept"];
 const WIDTHS = [1920, 1440, 1280, 1100, 900, 700, 430];
 const SCHEMES = ["light", "dark"];
 /// Scrollers a page may hold: the document not scrolling says nothing about

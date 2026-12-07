@@ -31,6 +31,7 @@ pub fn is_on(ca_dir: &Path) -> bool {
 
 /// The switch one listener consults.
 pub struct Switch {
+    ca_dir: PathBuf,
     tunnel_file: PathBuf,
     /// Hosts whose client refused the leaf, tunnelled until the router
     /// restarts.
@@ -41,18 +42,41 @@ impl Switch {
     pub fn new(ca_dir: PathBuf) -> Self {
         Self {
             tunnel_file: ca_dir.join(TUNNEL_FILE),
+            ca_dir,
             refused: Mutex::new(HashSet::new()),
         }
     }
 
     /// Whether `host` is terminated rather than tunnelled.
     pub fn intercepts(&self, host: &str) -> bool {
-        !self.tunnel_file.exists() && !self.lock().contains(host)
+        self.on() && !self.lock().contains(host)
     }
 
     /// Tunnels `host` from now on.
     pub fn refused(&self, host: &str) {
         self.lock().insert(host.to_owned());
+    }
+
+    /// Whether the file leaves interception on.
+    pub fn on(&self) -> bool {
+        !self.tunnel_file.exists()
+    }
+
+    /// [`set`] for this switch's directory.
+    pub fn set(&self, on: bool) -> std::io::Result<()> {
+        set(&self.ca_dir, on)
+    }
+
+    /// The hosts tunnelled because their client refused the leaf, sorted.
+    pub fn refused_hosts(&self) -> Vec<String> {
+        let mut hosts: Vec<String> = self.lock().iter().cloned().collect();
+        hosts.sort();
+        hosts
+    }
+
+    /// Terminates the refused hosts again.
+    pub fn clear_refused(&self) {
+        self.lock().clear();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {

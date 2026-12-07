@@ -11,6 +11,7 @@ const TABS = [
   ["stats", "Statistics"],
   ["tools", "Tools"],
   ["recordings", "Recordings"],
+  ["intercept", "Intercept"],
 ];
 
 /// Rows a list draws at first, and adds per "Show more". Enough to see what
@@ -860,7 +861,7 @@ function route() {
   every(10000, refreshHeader, { hold: false });
   every(1000, tick, { hold: false });
   view.replaceChildren();
-  const views = { overview, requests, stats, tools, recordings };
+  const views = { overview, requests, stats, tools, recordings, intercept };
   const retarget = views[state.tab](view, state.arg);
   if (retarget) retargets.set(view, retarget);
   else retargets.delete(view);
@@ -2047,6 +2048,169 @@ function seriesTable(report) {
         h("td", { class: "num" }, fmt.int(row.output_tokens)),
         h("td", { class: "num" }, `${fmt.ms(row.ttfb_p50_ms)} / ${fmt.ms(row.ttfb_p95_ms)}`),
         h("td", { class: "num" }, fmt.rate(row.output_tokens_per_second))))));
+}
+
+// ---------------------------------------------------------------- intercept
+
+function intercept(view) {
+  const body = h("div");
+  view.append(body);
+  let drawn = null;
+  const load = async () => {
+    const data = await api("/api/intercept");
+    const signature = JSON.stringify(data);
+    if (signature === drawn) return;
+    drawn = signature;
+    rerender(body, interceptContent(data, () => {
+      drawn = null;
+      return refresh();
+    }));
+  };
+  const refresh = polled(body, load);
+  refresh();
+  every(5000, refresh);
+}
+
+/// What a model list's last answer came to.
+const LIST_LABEL = {
+  bootstrap: ["Claude Code's picker", "api.anthropic.com/api/claude_cli/bootstrap"],
+  app_start: ["Desktop app's picker", "claude.ai/edge-api/bootstrap/…/app_start"],
+};
+
+function interceptContent(data, reload) {
+  if (!data.configured) {
+    return panel("Intercepting listener", null,
+      h("p", { class: "note" },
+        "This router has no intercepting listener. Add an ", h("code", null, "[intercept]"),
+        " table, run ", h("code", null, "anthroxy intercept init"),
+        " and restart; docs/intercept.md says how Claude Code and the desktop app are pointed at it."));
+  }
+  const seen = data.seen;
+  const colon = data.listen.lastIndexOf(":");
+  const port = data.listen.slice(colon + 1);
+  const host = data.listen.slice(0, colon).replace(/^\[|\]$/g, "");
+  const loopback = host === "::1" || host.startsWith("127.");
+  // Every interface: the address this page was opened on reaches it too.
+  const reachedAt = host === "0.0.0.0" || host === "::" ? location.hostname : host;
+  const failed = h("div");
+  const act = async (button, path, method, payload) => {
+    button.disabled = true;
+    try {
+      await api(path, { method, body: payload });
+      replace(failed);
+    } catch (error) {
+      if (error instanceof SignedOut) return;
+      replace(failed, banner(`Not changed: ${error.message}`));
+    }
+    await reload();
+  };
+
+  const on = data.switch.on;
+  const toggle = h("button", { type: "button", class: on ? null : "primary" }, on ? "Turn interception off" : "Turn interception on");
+  toggle.addEventListener("click", () => {
+    if (on && !confirm("Tunnel every host untouched? Sessions on a [[models]] model fail until it is on again; Anthropic's models keep working.")) return;
+    act(toggle, "/api/intercept/switch", "POST", { on: !on });
+  });
+  const refused = data.switch.refused_hosts.map((host) => h("tr", null,
+    h("td", { class: "mono" }, host),
+    h("td", { class: "note" }, "A client refused the certificate; tunnelled until the router restarts.")));
+  const clear = h("button", { type: "button", class: "small" }, "Terminate them again");
+  clear.addEventListener("click", () => act(clear, "/api/intercept/refused", "DELETE"));
+
+  const terminated = Object.entries(seen.connections.terminated);
+  const terminatedTotal = terminated.reduce((sum, [, n]) => sum + n, 0);
+  const relayed = Object.entries(seen.requests.relayed);
+  const cards = h("div", { class: "cards" },
+    card("Listening on", data.listen, { small: true }),
+    card("Peers served", data.allow.length ? data.allow.join(", ") : "every peer", { small: true, sub: "loopback always" }),
+    card("Terminated", fmt.int(terminatedTotal), { sub: terminated.map(([host, n]) => `${host} ${fmt.int(n)}`).join(" · ") || null }),
+    card("Tunnelled", fmt.int(seen.connections.tunnelled)),
+    card("Plain HTTP", fmt.int(seen.connections.plain)),
+    card("Refused", fmt.int(seen.connections.refused), { sub: `${fmt.int(seen.connections.rejected)} not a proxy request · ${fmt.int(seen.connections.handshake_failed)} handshakes failed` }),
+    card("Routed", fmt.int(seen.requests.routed), { sub: "to a [[models]] backend" }),
+    card("Relayed", fmt.int(relayed.reduce((sum, [, n]) => sum + n, 0)), { sub: relayed.map(([host, n]) => `${host} ${fmt.int(n)}`).join(" · ") || null }));
+
+  const lists = Object.entries(LIST_LABEL).map(([name, [label, where]]) => {
+    const last = seen.lists[name];
+    let result = h("span", { class: "muted" }, "not fetched since the router started");
+    if (last) {
+      result = last.result === "rewritten"
+        ? badge(`${fmt.int(last.added)} added`, "ok")
+        : last.result === "unchanged"
+          ? badge("passed through unchanged", "warn")
+          : badge(`HTTP ${last.status}`, "err");
+    }
+    return h("tr", null,
+      h("td", null, label, h("div", { class: "sub mono" }, where)),
+      h("td", null, result,
+        last && last.result === "unchanged"
+          ? h("div", { class: "sub" }, "Its shape was not the one expected, or it listed every model already.")
+          : null),
+      h("td", { class: "nowrap" }, last ? rel(last.at) : "–"));
+  });
+
+  const leaves = data.leaves.map((leaf) => h("tr", null,
+    h("td", { class: "mono" }, leaf.host),
+    h("td", { class: "nowrap" }, leaf.issued_on),
+    h("td", { class: "nowrap" }, leaf.renew_on)));
+  const download = h("button", { type: "button", class: "small" }, "Download ca.pem");
+  download.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/intercept/ca.pem", { raw: true });
+      const url = URL.createObjectURL(await res.blob());
+      const link = h("a", { href: url, download: "anthroxy-intercept-ca.pem", class: "offscreen" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (!(error instanceof SignedOut)) replace(failed, banner(`Could not download: ${error.message}`));
+    }
+  });
+
+  const peers = seen.peers.map((peer) => h("tr", null,
+    h("td", { class: "mono" }, peer.ip),
+    h("td", { class: "nowrap" }, rel(peer.last_seen)),
+    h("td", { class: "num" }, fmt.int(peer.connections)),
+    h("td", { class: "num" }, peer.refused ? badge(fmt.int(peer.refused), "err") : "0")));
+
+  const settings = JSON.stringify({ env: data.env }, null, 2);
+  return [
+    failed,
+    data.in_file ? null : banner("[intercept] is no longer in the configuration file; the listener runs until the router restarts.", "info"),
+    panel("Switch", [toggle],
+      h("p", null, on
+        ? badge("on", "ok")
+        : badge("off: every host tunnelled", "warn"),
+        " ",
+        h("span", { class: "note" }, on
+          ? "api.anthropic.com and claude.ai are terminated; open connections close within a second of turning it off."
+          : "Nothing is terminated; the router only tunnels.")),
+      refused.length ? [table(["Host", "Why"], refused), clear] : null),
+    panel("Listener", null, cards),
+    panel("Model lists", null,
+      h("p", { class: "note" }, "The [[models]] rows each picker gains, from its last answer."),
+      table(["List", "Last answer", "When"], lists)),
+    panel("Certificate authority", [download],
+      h("dl", { class: "facts" },
+        fact("Directory", h("span", { class: "mono" }, data.ca.dir)),
+        fact("SHA-256", h("span", { class: "mono" }, data.ca.sha256))),
+      h("p", { class: "note" }, "Compare the fingerprint with the one a trust store shows after installing the file."),
+      table(["Leaf", "Issued", "Replaced from"], leaves, { empty: "No leaf issued yet: nothing has been terminated since the router started." })),
+    panel("Peers", null,
+      table(["Address", "Last seen", ["Connections", "num"], ["Refused", "num"]], peers, { empty: "Nothing has connected since the router started." })),
+    panel("Pointing clients at it", null,
+      h("p", { class: "note" }, "Claude Code on this machine, in ", h("code", null, "~/.claude/settings.json"), ":"),
+      snippet(settings),
+      loopback
+        ? [h("p", { class: "note" }, "A desktop app on another machine reaches this loopback listener through a tunnel, with its system proxy at the tunnel's end:"),
+          snippet(`ssh -N -L ${port}:127.0.0.1:${port} <this machine>`),
+          snippet(`https=127.0.0.1:${port}`)]
+        : [h("p", { class: "note" }, "A desktop app on another machine: its system proxy:"),
+          snippet(`https=${reachedAt}:${port}`)],
+      h("p", { class: "note" }, "Then the certificate in its trust store (Windows, as administrator):"),
+      snippet("certutil -addstore -f Root anthroxy-intercept-ca.pem")),
+  ];
 }
 
 // ---------------------------------------------------------------- tools

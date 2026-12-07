@@ -207,6 +207,8 @@ pub struct AppState {
     restart: tokio::sync::watch::Sender<bool>,
     /// How long a request body may take to arrive whole.
     pub body_timeout: std::time::Duration,
+    /// The intercepting listener's shared state, when it was bound.
+    pub intercept: Option<Arc<crate::intercept::Runtime>>,
 }
 
 impl AppState {
@@ -233,6 +235,7 @@ impl AppState {
             reloading: Arc::new(Mutex::new(())),
             restart: tokio::sync::watch::Sender::new(false),
             body_timeout: super::BODY_TIMEOUT,
+            intercept: None,
         }
     }
 

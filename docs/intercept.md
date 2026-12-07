@@ -108,6 +108,10 @@ even where it is trusted.
 
 ## The kill switch
 
+The console's Intercept tab shows the switch and turns it off and on, and
+shows what the listener saw since the router started; see
+[the console](console.md).
+
 ```sh
 anthroxy intercept off      # every host tunnelled, within a second
 anthroxy intercept on       # terminated again

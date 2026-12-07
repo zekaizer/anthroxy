@@ -5,6 +5,7 @@ pub mod augment;
 pub mod ca;
 pub mod forward;
 pub mod listener;
+pub mod monitor;
 pub mod plain;
 pub mod switch;
 
@@ -14,6 +15,16 @@ pub const API_HOST: &str = "api.anthropic.com";
 pub const APP_HOST: &str = "claude.ai";
 /// The hosts whose `CONNECT` on port 443 is terminated.
 pub const HOSTS: [&str; 2] = [API_HOST, APP_HOST];
+
+/// What the listener and the console share for the router's lifetime.
+pub struct Runtime {
+    /// The address the listener is bound to.
+    pub listen: std::net::SocketAddr,
+    pub ca_dir: std::path::PathBuf,
+    pub authority: ca::Authority,
+    pub switch: switch::Switch,
+    pub monitor: monitor::Monitor,
+}
 
 /// Request extension: the intercepted host a request arrived for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

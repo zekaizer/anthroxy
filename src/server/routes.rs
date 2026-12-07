@@ -25,6 +25,13 @@ pub fn build(state: AppState) -> Router {
         .route("/api/restart", post(console::restart))
         .route("/api/probe", post(console::probe))
         .route("/api/smoke", post(console::smoke))
+        .route("/api/intercept", get(console::intercept))
+        .route("/api/intercept/switch", post(console::intercept_switch))
+        .route(
+            "/api/intercept/refused",
+            delete(console::intercept_clear_refused),
+        )
+        .route("/api/intercept/ca.pem", get(console::intercept_certificate))
         .route(
             "/api/recordings",
             get(console::recordings).delete(console::remove_recordings),

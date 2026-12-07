@@ -568,3 +568,161 @@ async fn an_unreachable_host_is_a_502_in_the_anthropic_format() {
         "{body}"
     );
 }
+
+/// `GET path` on the console with the router token.
+async fn console(router: &TestRouter, path: &str) -> reqwest::Response {
+    router
+        .http
+        .get(router.url(path))
+        .header(
+            "authorization",
+            format!("Bearer {}", support::router::TOKEN),
+        )
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_console_says_when_there_is_no_intercepting_listener() {
+    let backend = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(&backend.url(), "")).await;
+
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(body, json!({"configured": false}));
+}
+
+#[tokio::test]
+async fn the_console_reports_what_the_listener_saw() {
+    let backend = MockUpstream::start(echo).await;
+    let origin =
+        MockUpstream::start(
+            |received: &Received| match received.path_and_query.as_str() {
+                "/api/claude_cli/bootstrap" => {
+                    json_response(200, json!({"additional_model_options": []}))
+                }
+                _ => json_response(200, json!({"from": "origin"})),
+            },
+        )
+        .await;
+    let echo = echo_server().await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+    let client = client(&router, ca.path());
+    let send = |path: &str| {
+        client
+            .get(format!("https://api.anthropic.com{path}"))
+            .send()
+    };
+    send("/api/claude_cli/bootstrap").await.unwrap();
+    send("/v1/models").await.unwrap();
+    client
+        .post("https://api.anthropic.com/v1/messages")
+        .json(&messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+    let mut tunnel = connect(router.intercept.unwrap(), &echo.to_string())
+        .await
+        .unwrap();
+    round_trip(&mut tunnel, b"x").await;
+
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["listen"], router.intercept.unwrap().to_string());
+    assert_eq!(body["switch"]["on"], true);
+    assert_eq!(body["switch"]["refused_hosts"], json!([]));
+    assert_eq!(body["allow"], json!([]));
+    let seen = &body["seen"];
+    assert_eq!(seen["connections"]["terminated"]["api.anthropic.com"], 1);
+    assert_eq!(seen["connections"]["tunnelled"], 1);
+    assert_eq!(seen["requests"]["routed"], 1);
+    assert_eq!(seen["requests"]["relayed"]["api.anthropic.com"], 2);
+    assert_eq!(seen["lists"]["bootstrap"]["result"], "rewritten");
+    assert_eq!(seen["peers"][0]["ip"], "127.0.0.1");
+    assert_eq!(seen["peers"][0]["connections"], 2);
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    let pem = std::fs::read(ca.path().join(anthroxy::intercept::ca::CERT_FILE)).unwrap();
+    let der = tokio_rustls::rustls::pki_types::CertificateDer::from_pem_slice(&pem).unwrap();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &der);
+    let hex: Vec<String> = digest.as_ref().iter().map(|b| format!("{b:02X}")).collect();
+    assert_eq!(body["ca"]["sha256"], hex.join(":"));
+    assert_eq!(body["leaves"][0]["host"], "api.anthropic.com");
+    assert!(
+        body["env"]["HTTPS_PROXY"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://")
+    );
+}
+
+#[tokio::test]
+async fn the_console_turns_interception_off_and_on_and_hands_out_the_ca() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let switch = |on: bool| {
+        router
+            .http
+            .post(router.url("/api/intercept/switch"))
+            .header(
+                "authorization",
+                format!("Bearer {}", support::router::TOKEN),
+            )
+            .json(&json!({"on": on}))
+            .send()
+    };
+
+    assert_eq!(switch(false).await.unwrap().status(), 200);
+    assert!(!anthroxy::intercept::switch::is_on(ca.path()));
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["switch"]["on"], false);
+    assert_eq!(switch(true).await.unwrap().status(), 200);
+    assert!(anthroxy::intercept::switch::is_on(ca.path()));
+
+    let cleared = router
+        .http
+        .delete(router.url("/api/intercept/refused"))
+        .header(
+            "authorization",
+            format!("Bearer {}", support::router::TOKEN),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cleared.status(), 200);
+
+    let pem = console(&router, "/api/intercept/ca.pem").await;
+    assert_eq!(pem.status(), 200);
+    assert!(
+        pem.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains("attachment")
+    );
+    assert_eq!(
+        pem.bytes().await.unwrap().as_ref(),
+        std::fs::read(ca.path().join(anthroxy::intercept::ca::CERT_FILE)).unwrap()
+    );
+
+    let anonymous = router
+        .http
+        .get(router.url("/api/intercept"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+}

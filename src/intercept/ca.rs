@@ -116,7 +116,16 @@ pub struct Authority {
 
 struct Leaf {
     config: Arc<ServerConfig>,
+    issued_on: jiff::civil::Date,
     renew_on: jiff::civil::Date,
+}
+
+/// A leaf issued so far, for the console.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LeafSeen {
+    pub host: &'static str,
+    pub issued_on: jiff::civil::Date,
+    pub renew_on: jiff::civil::Date,
 }
 
 impl Authority {
@@ -178,10 +187,40 @@ impl Authority {
                 host,
                 Leaf {
                     config: config.clone(),
+                    issued_on: today,
                     renew_on,
                 },
             );
         })
+    }
+
+    /// The leaves issued so far, by host.
+    pub fn leaves(&self) -> Vec<LeafSeen> {
+        let leaves = self
+            .leaves
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut seen: Vec<LeafSeen> = leaves
+            .iter()
+            .map(|(host, leaf)| LeafSeen {
+                host,
+                issued_on: leaf.issued_on,
+                renew_on: leaf.renew_on,
+            })
+            .collect();
+        seen.sort_by_key(|leaf| leaf.host);
+        seen
+    }
+
+    /// The CA certificate's SHA-256 fingerprint, as a trust store shows it:
+    /// upper-case hex pairs joined by colons.
+    pub fn fingerprint(&self) -> String {
+        ring::digest::digest(&ring::digest::SHA256, &self.ca)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect::<Vec<_>>()
+            .join(":")
     }
 
     /// A fresh leaf for `host`, whatever the host, valid from the day before

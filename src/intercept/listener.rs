@@ -15,9 +15,9 @@ use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls;
 
-use super::ca::Authority;
+use super::monitor::Connection;
 use super::switch::Switch;
-use super::{HOSTS, Intercepted, plain};
+use super::{HOSTS, Intercepted, Runtime, plain};
 use crate::server::{AppState, stopped};
 use crate::text::short;
 
@@ -33,8 +33,7 @@ const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 /// What a connection needs besides its socket.
 pub struct Context {
-    pub authority: Authority,
-    pub switch: Switch,
+    pub runtime: Arc<Runtime>,
     /// Serves each request of a terminated connection.
     pub app: Router,
     /// Whose current configuration names each intercepted host's origin.
@@ -76,6 +75,7 @@ async fn connection(
     context: &Arc<Context>,
     stop: watch::Receiver<bool>,
 ) {
+    let seen = |connection| context.runtime.monitor.connection(peer.ip(), connection);
     let permitted = context
         .state
         .snapshot()
@@ -85,6 +85,7 @@ async fn connection(
         .is_none_or(|intercept| intercept.permits(peer.ip()));
     if !permitted {
         tracing::warn!(%peer, "refused a connection from outside intercept.allow");
+        seen(Connection::Refused);
         let _ = stream
             .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .await;
@@ -93,6 +94,7 @@ async fn connection(
     let head = match tokio::time::timeout(context.head_timeout, read_head(&mut stream)).await {
         Ok(Ok(head)) => head,
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
+            seen(Connection::Rejected);
             let _ = stream
                 .write_all(
                     b"HTTP/1.1 431 Request Header Fields Too Large\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
@@ -105,8 +107,10 @@ async fn connection(
     };
     let Some(target) = connect_target(&head) else {
         if let Some(forward) = plain::forward(&head) {
+            seen(Connection::Plain);
             return forward_plain(stream, forward, stop).await;
         }
+        seen(Connection::Rejected);
         let _ = stream
             .write_all(
                 b"HTTP/1.1 405 Method Not Allowed\r\nallow: CONNECT\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
@@ -118,11 +122,18 @@ async fn connection(
         .strip_suffix(":443")
         .and_then(|host| HOSTS.iter().find(|known| **known == host).copied());
     match host {
-        Some(host) if context.switch.intercepts(host) => {
+        Some(host) if context.runtime.switch.intercepts(host) => {
+            seen(Connection::Terminated(host));
             terminate(stream, peer, host, context, stop).await;
         }
-        Some(host) => tunnel(stream, &context.tunnel_to(host), stop).await,
-        None => tunnel(stream, target, stop).await,
+        Some(host) => {
+            seen(Connection::Tunnelled);
+            tunnel(stream, &context.tunnel_to(host), stop).await;
+        }
+        None => {
+            seen(Connection::Tunnelled);
+            tunnel(stream, target, stop).await;
+        }
     }
 }
 
@@ -220,7 +231,7 @@ async fn terminate(
     context: &Arc<Context>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let config = match context.authority.server_config(host) {
+    let config = match context.runtime.authority.server_config(host) {
         Ok(config) => config,
         Err(error) => {
             tracing::error!(host, %error, "cannot issue a leaf; tunnelling the connection");
@@ -238,8 +249,9 @@ async fn terminate(
     let tls = match accepted {
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
+            context.runtime.monitor.handshake_failed();
             if let Some(alert) = received_alert(&error) {
-                context.switch.refused(host);
+                context.runtime.switch.refused(host);
                 tracing::warn!(
                     host,
                     alert,
@@ -259,7 +271,7 @@ async fn terminate(
     let close = async {
         tokio::select! {
             () = stopped(&mut stop) => {}
-            () = switched_off(&context.switch, host) => {}
+            () = switched_off(&context.runtime.switch, host) => {}
         }
     };
     crate::server::http1(tls, context.app.clone(), context.head_timeout, mark, close).await;
