@@ -222,12 +222,6 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     }
 
     if let Some(intercept) = &config.intercept {
-        if !intercept.listen.ip().is_loopback() {
-            problems.push(format!(
-                "intercept.listen: {} must be a loopback address; the listener has no authentication",
-                intercept.listen
-            ));
-        }
         for (host, url) in &intercept.origins {
             let field = format!("intercept.origins.{}", short(host));
             if !crate::intercept::HOSTS.contains(&host.as_str()) {

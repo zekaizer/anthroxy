@@ -70,12 +70,14 @@ replaces it on update.
 - An optional `[intercept]` table adds a second listener beside the existing
   one. It accepts HTTP `CONNECT`, and a plain-HTTP request in absolute form,
   which it forwards to its host unread: the request line in origin form,
-  `Host` from the URL, the proxy's hop-by-hop headers removed, `Connection: close` so the next request
-  opens its own connection, then both directions copied as bytes. Anything
-  else is answered 405. Its address must be
-  loopback; any other address is a configuration error. It has no client
-  authentication, as `v1_auth = "none"` has none (ADR-0016), for the same
-  reason.
+  `Host` from the URL, the proxy's hop-by-hop headers removed,
+  `Connection: close` so the next request opens its own connection, then
+  both directions copied as bytes. Anything else is answered 405. It has no
+  client authentication: Claude Code's proxy variables and the desktop app's
+  system proxy carry none it could check. Its address defaults to loopback
+  and may be any other, so that a desktop app on the same LAN reaches it
+  directly; who can reach that address is the operator's choice, unlike
+  `v1_auth = "none"` (ADR-0016), which stays loopback-only.
 - Two hosts are intercepted: `api.anthropic.com`, which Claude Code calls, and
   `claude.ai`, which the desktop app calls. A `CONNECT` to either on port 443
   is terminated by the router with a leaf certificate for that name. Every
@@ -158,6 +160,7 @@ replaces it on update.
   `ANTHROPIC_BASE_URL` or through its HTTPS proxy, and the desktop app's own
   requests to `claude.ai`. The IR rule is unchanged; an intercepted request to
   an `openai` backend crosses the IR like any other.
-- A loopback-only listener serves programs on the router's own machine. A
-  desktop app elsewhere reaches it through a tunnel until a later decision
-  adds authentication for a non-loopback listener.
+- On a non-loopback address the listener is an open proxy for everyone who
+  can reach it: any host through it, and the `[[models]]` backends on their
+  own credentials. Binding it there suits a LAN the operator trusts; a
+  desktop app elsewhere reaches a loopback listener through a tunnel.

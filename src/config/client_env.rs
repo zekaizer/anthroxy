@@ -61,7 +61,15 @@ pub fn vars(
 pub fn intercept_vars(config: &Config) -> Option<Vec<(&'static str, String)>> {
     let intercept = config.intercept.as_ref()?;
     Some(vec![
-        ("HTTPS_PROXY", format!("http://{}", intercept.listen)),
+        (
+            "HTTPS_PROXY",
+            match intercept.listen.ip() {
+                ip if ip.is_unspecified() => {
+                    format!("http://localhost:{}", intercept.listen.port())
+                }
+                _ => format!("http://{}", intercept.listen),
+            },
+        ),
         (
             "NODE_EXTRA_CA_CERTS",
             intercept
@@ -167,6 +175,21 @@ mod tests {
             format,
             false,
         )
+    }
+
+    #[test]
+    fn the_intercept_proxy_is_localhost_when_the_listener_binds_every_interface() {
+        let proxy = |listen: &str| {
+            let text = format!(
+                "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\n[intercept]\nlisten = \"{listen}\"\n"
+            );
+            let config = Config::parse(&text, |_| None).unwrap();
+            intercept_vars(&config).unwrap()[0].1.clone()
+        };
+        assert_eq!(proxy("0.0.0.0:8788"), "http://localhost:8788");
+        assert_eq!(proxy("[::]:8788"), "http://localhost:8788");
+        assert_eq!(proxy("192.168.1.21:8788"), "http://192.168.1.21:8788");
+        assert_eq!(proxy("[::1]:8788"), "http://[::1]:8788");
     }
 
     #[test]

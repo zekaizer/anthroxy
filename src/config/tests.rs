@@ -1726,19 +1726,11 @@ fn intercept_ca_dir_expands_the_home_directory() {
 }
 
 #[test]
-fn intercept_listen_must_be_loopback() {
-    let p = problems(&format!(
-        "{MINIMAL}\n[intercept]\nlisten = \"0.0.0.0:8788\"\n"
-    ));
-    assert!(
-        p.iter()
-            .any(|p| p.starts_with("intercept.listen:") && p.contains("loopback")),
-        "{p:?}"
-    );
-    parse(&format!(
-        "{MINIMAL}\n[intercept]\nlisten = \"[::1]:8788\"\n"
-    ))
-    .unwrap();
+fn intercept_listen_may_be_any_address() {
+    for listen in ["0.0.0.0:8788", "192.168.1.21:8788", "[::1]:8788"] {
+        let c = parse(&format!("{MINIMAL}\n[intercept]\nlisten = \"{listen}\"\n")).unwrap();
+        assert_eq!(c.intercept.unwrap().listen, listen.parse().unwrap());
+    }
 }
 
 #[test]

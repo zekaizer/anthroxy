@@ -140,7 +140,8 @@ impl Default for StatsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InterceptConfig {
-    /// Where `CONNECT` is accepted. Loopback only.
+    /// Where `CONNECT` is accepted; any address, though the listener has no
+    /// authentication.
     #[serde(default = "InterceptConfig::default_listen")]
     pub listen: SocketAddr,
     /// Holds the CA `anthroxy intercept init` creates and the `tunnel` file.

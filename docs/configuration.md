@@ -80,7 +80,7 @@ upstream_model = "claude-sonnet-5"
 default_model = "qwen"           # unknown model ids go here; omit to reject them with 404
 
 [intercept]                      # optional: Claude Code's HTTPS proxy (see the reference below)
-listen = "127.0.0.1:8788"        # loopback only
+listen = "127.0.0.1:8788"        # the default; a LAN address lets other machines in
 # ca_dir = "~/.config/anthroxy/intercept"
 # origins = { "api.anthropic.com" = "http://127.0.0.1:9000" }   # tests and mirrors
 ```
@@ -338,8 +338,11 @@ listen = "127.0.0.1:8788"        # loopback only
 - `[intercept]` adds a second listener that Claude Code uses as its HTTPS proxy,
   for sessions that cannot take `ANTHROPIC_BASE_URL`. Setup, what it does to
   each request, and the kill switch are in [Intercepting](intercept.md).
-- `listen` must be a loopback address: the listener has no authentication.
-  Default `127.0.0.1:8788`.
+- `listen`: default `127.0.0.1:8788`. Any address is accepted. The listener
+  has no authentication, so on a non-loopback address everyone who reaches it
+  can use it as a proxy to any host and use the `[[models]]` backends on their
+  credentials; bind one only on a LAN you trust. `env --intercept` prints
+  `localhost` for an address that binds every interface.
 - `ca_dir` holds the CA `anthroxy intercept init` creates (`ca.pem`, and
   `ca.key` owner-only) and the kill switch's `tunnel` file. Default
   `~/.config/anthroxy/intercept`; a leading `~/` is the home directory. The

@@ -15,7 +15,7 @@ machine):
 
 ```toml
 [intercept]
-listen = "127.0.0.1:8788"                # loopback only; the default
+listen = "127.0.0.1:8788"                # the default; see below for a LAN address
 # ca_dir = "~/.config/anthroxy/intercept" # the default
 ```
 
@@ -85,8 +85,11 @@ even where it is trusted.
 - In the desktop app's picker: rows appear only when the desktop app's own
   traffic goes through the listener and its machine trusts `ca.pem`. Measured
   on Windows 11: the app follows the system proxy setting, and trusts the
-  Local Machine Root store. The listener is loopback, so a desktop app on
-  another machine reaches it through a tunnel, for example
+  Local Machine Root store. A desktop app on another machine reaches the
+  listener directly when `listen` is an address on their shared LAN, with
+  the system proxy at `https=<that address>:8788`; it has no
+  authentication, so anyone on that LAN can use it too. A loopback listener
+  is reached through a tunnel instead, for example
   `ssh -N -L 8788:127.0.0.1:8788 dev` with the system proxy at
   `https=127.0.0.1:8788`. Name the scheme, so that the plain HTTP of every
   program on the machine stays off the router; measured with the scheme left
