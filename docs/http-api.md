@@ -42,8 +42,9 @@ failure in the middle of its stream is one `error` event. A backend's response
 headers, `retry-after` and `x-should-retry` included, are relayed for every
 backend kind; only hop-by-hop headers and `content-length` are dropped.
 
-With `[intercept]`, a second listener accepts `CONNECT` only (anything else is
-405) and serves `api.anthropic.com` and `claude.ai` itself inside the
+With `[intercept]`, a second listener accepts `CONNECT` and plain-HTTP
+requests in absolute form, which it forwards to their host unread (anything
+else is 405), and serves `api.anthropic.com` and `claude.ai` itself inside the
 connection; see [Intercepting](intercept.md). Requests it relays are answered
 by the host. Its own errors use the format above: 502 when the host cannot be
 reached or the request asks for a protocol upgrade, and the body errors above

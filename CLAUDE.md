@@ -53,7 +53,7 @@ cargo fmt
   - `routing/` — model id/alias → backend + upstream model.
   - `credential/` — `CredentialSource` trait; fixed and command-backed sources.
   - `intercept/` — the intercepting listener (ADR-0023): `CONNECT` handling and
-    tunnels, the CA and the leaves it issues, the kill switch, relaying a
+    tunnels, plain-HTTP forwarding, the CA and the leaves it issues, the kill switch, relaying a
     request to its host, and the rows added to the two model lists.
   - `upstream/` — backend registry, the dialect a route's requests are written
     in (a backend's keys over its preset), header translation and order, header

@@ -50,6 +50,10 @@ and desktop app 18.19841.1 (2026-12-07):
   app's traffic sent through a proxy it trusts, a row appended to the `ccd`
   list appeared in the picker under its own name, and choosing it sent that id
   to the remote session, which routed it.
+- A session the desktop app starts on its own machine gets both `HTTPS_PROXY`
+  and `HTTP_PROXY` set to the system proxy's address, whatever scheme that
+  setting names. Its commands then send plain-HTTP requests to the listener
+  in absolute form (`GET http://host/path`).
 
 The desktop app's own gateway mode (third-party inference) was measured as
 well. Its picker does show a gateway's `GET /v1/models`, but its credential is
@@ -64,7 +68,11 @@ replaces it on update.
 ## Decision
 
 - An optional `[intercept]` table adds a second listener beside the existing
-  one. It accepts HTTP `CONNECT` and nothing else. Its address must be
+  one. It accepts HTTP `CONNECT`, and a plain-HTTP request in absolute form,
+  which it forwards to its host unread: the request line in origin form, the
+  proxy's hop-by-hop headers removed, `Connection: close` so the next request
+  opens its own connection, then both directions copied as bytes. Anything
+  else is answered 405. Its address must be
   loopback; any other address is a configuration error. It has no client
   authentication, as `v1_auth = "none"` has none (ADR-0016), for the same
   reason.
@@ -144,7 +152,8 @@ replaces it on update.
 - Settings `env` reaches the session's tools as well. Commands Claude Code runs
   inherit `HTTPS_PROXY` and are tunnelled untouched, except a request to an
   intercepted host from a program that does not read `NODE_EXTRA_CA_CERTS`,
-  which fails certificate verification.
+  which fails certificate verification. Their plain HTTP, sent here when the
+  desktop app sets `HTTP_PROXY`, is forwarded the same way.
 - CLAUDE.md's ingress constraint widens: ingress is Claude Code, through
   `ANTHROPIC_BASE_URL` or through its HTTPS proxy, and the desktop app's own
   requests to `claude.ai`. The IR rule is unchanged; an intercepted request to

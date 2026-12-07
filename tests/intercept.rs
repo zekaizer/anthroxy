@@ -273,6 +273,34 @@ async fn other_targets_are_tunnelled() {
 }
 
 #[tokio::test]
+async fn plain_http_is_forwarded_to_its_host_unread() {
+    let origin =
+        MockUpstream::start(|_: &Received| json_response(201, json!({"from": "origin"}))).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{}", router.intercept.unwrap())).unwrap())
+        .build()
+        .unwrap();
+
+    let res = client
+        .post(format!("{}/upload?x=1", origin.url()))
+        .header("x-trace", "kept")
+        .body("payload")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 201);
+    assert_eq!(res.json::<Value>().await.unwrap()["from"], "origin");
+    let sent = origin.last();
+    assert_eq!(sent.path_and_query, "/upload?x=1");
+    assert_eq!(sent.body.as_ref(), b"payload");
+    assert_eq!(sent.headers["x-trace"], "kept");
+    assert!(!sent.headers.contains_key("proxy-connection"));
+}
+
+#[tokio::test]
 async fn only_connect_is_accepted() {
     let ca = tempfile::tempdir().unwrap();
     let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;

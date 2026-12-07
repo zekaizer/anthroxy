@@ -59,7 +59,11 @@ even where it is trusted.
   produces itself are Anthropic error documents: 502 when the host cannot be
   reached or a request asks for a protocol upgrade.
 - Leaves are issued in memory for 30 days and replaced before they end.
-- Anything but `CONNECT` is answered 405.
+- A plain-HTTP request in absolute form (`GET http://host/path`, what a
+  program sends with `HTTP_PROXY` set) is forwarded to its host unread: the
+  request line in origin form, the proxy's hop-by-hop headers removed and
+  `Connection: close`, so each request takes its own connection. Anything
+  else is answered 405.
 - A session on a local model still sends Anthropic two things, measured with
   desktop app 18.35363.2 and Claude Code 2.1.335: after each turn the tail of
   the conversation to `claude-haiku-5-5` (a `/v1/messages` request of class
@@ -83,10 +87,10 @@ even where it is trusted.
   Local Machine Root store. The listener is loopback, so a desktop app on
   another machine reaches it through a tunnel, for example
   `ssh -N -L 8788:127.0.0.1:8788 dev` with the system proxy at
-  `https=127.0.0.1:8788`. Name the scheme: the listener answers plain HTTP
-  with 405, and Windows fetches certificate revocation lists over plain HTTP
-  through the same setting, so a proxy for every scheme fails certificate
-  checks across the machine. Every program that follows the system proxy then
+  `https=127.0.0.1:8788`. Name the scheme, so that the plain HTTP of every
+  program on the machine stays off the router; measured with the scheme left
+  out, before plain HTTP was forwarded, Windows' revocation checks failed
+  across the machine. Every program that follows the system proxy then
   sends its HTTPS through the router as well, tunnelled untouched except for
   the two hosts. A selected row is remembered; with the rows gone the picker
   falls back to an Anthropic model.
@@ -94,7 +98,7 @@ even where it is trusted.
   Code with `HTTPS_PROXY` and `HTTP_PROXY` both set to the system proxy's
   address and `NODE_USE_SYSTEM_CA=1`, so such a session goes through the
   listener with no settings of its own. Commands it runs inherit
-  `HTTP_PROXY` too, and their plain-HTTP requests are answered 405. An SSH
+  `HTTP_PROXY` too; their plain HTTP is forwarded as above. An SSH
   session gets neither variable; the remote machine's settings decide.
 
 ## The kill switch

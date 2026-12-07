@@ -5,6 +5,7 @@ pub mod augment;
 pub mod ca;
 pub mod forward;
 pub mod listener;
+pub mod plain;
 pub mod switch;
 
 /// Claude Code's API host.

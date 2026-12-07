@@ -1,6 +1,7 @@
 //! Accepting `CONNECT`: an intercepted host is terminated with a leaf and
 //! its requests served by the router's intercept routes; any other target,
-//! and an intercepted host the switch turned off, is a byte tunnel.
+//! and an intercepted host the switch turned off, is a byte tunnel. A
+//! plain-HTTP request in absolute form is forwarded to its host unread.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use tokio_rustls::rustls;
 
 use super::ca::Authority;
 use super::switch::Switch;
-use super::{HOSTS, Intercepted};
+use super::{HOSTS, Intercepted, plain};
 use crate::text::short;
 
 /// Largest `CONNECT` head read.
@@ -96,6 +97,9 @@ async fn connection(
         _ => return,
     };
     let Some(target) = connect_target(&head) else {
+        if let Some(forward) = plain::forward(&head) {
+            return forward_plain(stream, forward, stop).await;
+        }
         let _ = stream
             .write_all(
                 b"HTTP/1.1 405 Method Not Allowed\r\nallow: CONNECT\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
@@ -144,23 +148,9 @@ fn connect_target(head: &str) -> Option<&str> {
     }
 }
 
-async fn tunnel(mut stream: TcpStream, target: &str, mut stop: watch::Receiver<bool>) {
-    let far = tokio::time::timeout(TUNNEL_CONNECT_TIMEOUT, TcpStream::connect(target)).await;
-    let mut far = match far {
-        Ok(Ok(far)) => far,
-        Ok(Err(error)) => {
-            tracing::debug!(target = %short(target), %error, "tunnel target refused");
-            let _ = stream
-                .write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n")
-                .await;
-            return;
-        }
-        Err(_) => {
-            let _ = stream
-                .write_all(b"HTTP/1.1 504 Gateway Timeout\r\ncontent-length: 0\r\n\r\n")
-                .await;
-            return;
-        }
+async fn tunnel(mut stream: TcpStream, target: &str, stop: watch::Receiver<bool>) {
+    let Some(far) = dial(&mut stream, target).await else {
+        return;
     };
     if stream
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -169,6 +159,47 @@ async fn tunnel(mut stream: TcpStream, target: &str, mut stop: watch::Receiver<b
     {
         return;
     }
+    splice(stream, far, stop).await;
+}
+
+/// Sends `forward`'s head to its host, then copies both ways; what follows
+/// the head, a body included, is not read.
+async fn forward_plain(
+    mut stream: TcpStream,
+    forward: plain::Forward,
+    stop: watch::Receiver<bool>,
+) {
+    let Some(mut far) = dial(&mut stream, &forward.target).await else {
+        return;
+    };
+    if far.write_all(forward.head.as_bytes()).await.is_err() {
+        return;
+    }
+    splice(stream, far, stop).await;
+}
+
+/// A connection to `target`, or `None` after answering the client 502 or 504.
+async fn dial(stream: &mut TcpStream, target: &str) -> Option<TcpStream> {
+    match tokio::time::timeout(TUNNEL_CONNECT_TIMEOUT, TcpStream::connect(target)).await {
+        Ok(Ok(far)) => Some(far),
+        Ok(Err(error)) => {
+            tracing::debug!(target = %short(target), %error, "tunnel target refused");
+            let _ = stream
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n")
+                .await;
+            None
+        }
+        Err(_) => {
+            let _ = stream
+                .write_all(b"HTTP/1.1 504 Gateway Timeout\r\ncontent-length: 0\r\n\r\n")
+                .await;
+            None
+        }
+    }
+}
+
+/// Copies both ways until either side closes or `stop` turns true.
+async fn splice(mut stream: TcpStream, mut far: TcpStream, mut stop: watch::Receiver<bool>) {
     tokio::select! {
         _ = tokio::io::copy_bidirectional(&mut stream, &mut far) => {}
         () = stopped(&mut stop) => {}
