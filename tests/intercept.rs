@@ -773,6 +773,29 @@ async fn console_actions_without_a_listener_are_404s() {
     }
 }
 
+#[tokio::test]
+async fn a_switch_body_that_is_not_on_true_or_false_is_a_400() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+
+    for body in ["", "not json", r#"{"on": "off"}"#, "{}"] {
+        let res = console_send(
+            &router,
+            reqwest::Method::POST,
+            "/api/intercept/switch",
+            Some(body),
+        )
+        .await;
+        assert_eq!(res.status(), 400, "{body:?}");
+        let error: Value = res.json().await.unwrap();
+        assert_eq!(error["error"]["type"], "invalid_request_error", "{body:?}");
+    }
+    assert!(
+        anthroxy::intercept::switch::is_on(ca.path()),
+        "nothing changed"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_console_says_when_the_switch_or_the_certificate_cannot_be_reached() {

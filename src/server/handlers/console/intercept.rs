@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
+use axum::Extension;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
 use http::StatusCode;
 use http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use serde::Deserialize;
@@ -69,13 +70,17 @@ pub struct SwitchTo {
 
 /// `POST /api/intercept/switch` `{"on": bool}`: what `anthroxy intercept
 /// on|off` does.
-pub async fn switch(
-    State(app): State<AppState>,
-    request_id: RequestId,
-    Json(to): Json<SwitchTo>,
-) -> Response {
+pub async fn switch(State(app): State<AppState>, request_id: RequestId, body: Bytes) -> Response {
     let Some(runtime) = &app.intercept else {
         return not_configured(&request_id);
+    };
+    let Ok(to) = serde_json::from_slice::<SwitchTo>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            ErrorType::InvalidRequestError,
+            r#"expected {"on": true|false}"#,
+            &request_id,
+        );
     };
     match runtime.switch.set(to.on) {
         Ok(()) => {
