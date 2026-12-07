@@ -7,9 +7,9 @@ mod error;
 mod handlers;
 mod ping;
 pub mod relay;
-pub(crate) mod request_id;
+mod request_id;
 mod routes;
-pub(crate) mod shutdown;
+mod shutdown;
 mod state;
 
 use std::net::SocketAddr;
@@ -19,7 +19,7 @@ use tokio::net::TcpListener;
 
 use crate::config::Config;
 
-pub(crate) use accept::keepalive;
+pub(crate) use accept::{accept, http1, stopped};
 pub use auth::ClientToken;
 pub use error::RouterError;
 pub use request_id::RequestId;
@@ -177,9 +177,6 @@ impl Server {
             shutdown.await;
             stopping.send_replace(true);
         });
-        let until_stop = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
-            let _ = stopped.wait_for(|stop| *stop).await;
-        };
         let intercept = match self.intercept {
             Some((listener, authority, ca_dir)) => {
                 let state = self.state.clone();
@@ -219,7 +216,7 @@ impl Server {
             self.app,
             self.head_timeout,
             self.max_connections,
-            until_stop(stopped.clone()),
+            stopped.clone(),
         );
         let drained = async move {
             match intercept {
@@ -229,8 +226,9 @@ impl Server {
                 None => main.await,
             }
         };
+        let mut stopped = stopped;
         let deadline = async move {
-            until_stop(stopped).await;
+            accept::stopped(&mut stopped).await;
             tokio::time::sleep(grace).await;
         };
         tokio::pin!(drained);

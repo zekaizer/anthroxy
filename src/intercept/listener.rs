@@ -9,20 +9,16 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ConnectInfo;
-use hyper::body::Incoming;
-use hyper::server::conn::http1;
-use hyper::service::{Service, service_fn};
-use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls;
 
 use super::ca::Authority;
 use super::switch::Switch;
 use super::{HOSTS, Intercepted, plain};
+use crate::server::stopped;
 use crate::text::short;
 
 /// Largest `CONNECT` head read.
@@ -51,39 +47,18 @@ pub async fn serve(
     listener: TcpListener,
     context: Arc<Context>,
     max_connections: usize,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
 ) {
-    let (open, open_marker) = watch::channel(());
-    let slots = Arc::new(Semaphore::new(max_connections.max(1)));
-    loop {
-        let slot = tokio::select! {
-            slot = slots.clone().acquire_owned() => slot.expect("the semaphore is never closed"),
-            () = stopped(&mut stop) => break,
-        };
-        let (stream, peer) = tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok(accepted) => accepted,
-                Err(error) => {
-                    tracing::warn!(%error, "intercept accept error");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-            },
-            () = stopped(&mut stop) => break,
-        };
-        crate::server::keepalive(&stream);
-        let context = context.clone();
-        let stop = stop.clone();
-        let marker = open_marker.clone();
-        tokio::spawn(async move {
-            let _marker = marker;
-            let _slot = slot;
-            connection(stream, peer, &context, stop).await;
-        });
-    }
-    drop(listener);
-    drop(open_marker);
-    open.closed().await;
+    crate::server::accept(
+        listener,
+        max_connections,
+        stop,
+        move |stream, peer, stop| {
+            let context = context.clone();
+            async move { connection(stream, peer, &context, stop).await }
+        },
+    )
+    .await;
 }
 
 async fn connection(
@@ -263,23 +238,17 @@ async fn terminate(
         }
         Err(_) => return,
     };
-    let app = TowerToHyperService::new(context.app.clone());
-    let service = service_fn(move |mut request: http::Request<Incoming>| {
-        request.extensions_mut().insert(ConnectInfo(peer));
-        request.extensions_mut().insert(Intercepted(host));
-        app.call(request)
-    });
-    let connection = http1::Builder::new()
-        .timer(TokioTimer::new())
-        .header_read_timeout(context.head_timeout)
-        .serve_connection(TokioIo::new(tls), service);
-    tokio::pin!(connection);
-    tokio::select! {
-        _ = connection.as_mut() => return,
-        () = stopped(&mut stop) => connection.as_mut().graceful_shutdown(),
-        () = switched_off(&context.switch, host) => connection.as_mut().graceful_shutdown(),
-    }
-    let _ = connection.await;
+    let mark = move |extensions: &mut http::Extensions| {
+        extensions.insert(ConnectInfo(peer));
+        extensions.insert(Intercepted(host));
+    };
+    let close = async {
+        tokio::select! {
+            () = stopped(&mut stop) => {}
+            () = switched_off(&context.switch, host) => {}
+        }
+    };
+    crate::server::http1(tls, context.app.clone(), context.head_timeout, mark, close).await;
 }
 
 /// Resolves once `host` is no longer intercepted, checked every
@@ -289,11 +258,6 @@ async fn switched_off(switch: &Switch, host: &str) {
     while switch.intercepts(host) {
         poll.tick().await;
     }
-}
-
-/// Resolves once `stop` turns true.
-async fn stopped(stop: &mut watch::Receiver<bool>) {
-    let _ = stop.wait_for(|stop| *stop).await;
 }
 
 /// The alert a client sent to end the handshake, by name.
