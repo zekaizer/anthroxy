@@ -412,6 +412,30 @@ async fn an_allow_list_still_serves_a_loopback_peer() {
 }
 
 #[tokio::test]
+async fn an_intercepted_host_is_matched_whatever_its_case() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+
+    let mut stream = connect(router.intercept.unwrap(), "API.Anthropic.COM:443")
+        .await
+        .unwrap();
+    stream.write_all(b"not a client hello").await.unwrap();
+    let mut back = Vec::new();
+    let _ = stream.read_to_end(&mut back).await;
+
+    assert_ne!(back, b"not a client hello", "terminated, not tunnelled");
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        body["seen"]["connections"]["terminated"]["api.anthropic.com"],
+        1
+    );
+}
+
+#[tokio::test]
 async fn only_connect_is_accepted() {
     let ca = tempfile::tempdir().unwrap();
     let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;

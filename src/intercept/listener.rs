@@ -118,9 +118,12 @@ async fn connection(
             .await;
         return;
     };
-    let host = target
-        .strip_suffix(":443")
-        .and_then(|host| HOSTS.iter().find(|known| **known == host).copied());
+    let host = target.strip_suffix(":443").and_then(|host| {
+        HOSTS
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(host))
+            .copied()
+    });
     match host {
         Some(host) if context.runtime.switch.intercepts(host) => {
             seen(Connection::Terminated(host));
