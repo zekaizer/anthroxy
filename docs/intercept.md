@@ -60,11 +60,21 @@ even where it is trusted.
   reached or a request asks for a protocol upgrade.
 - Leaves are issued in memory for 30 days and replaced before they end.
 - Anything but `CONNECT` is answered 405.
+- A session on a local model still sends Anthropic two things, measured with
+  desktop app 18.35363.2 and Claude Code 2.1.335: after each turn the tail of
+  the conversation to `claude-haiku-5-5` (a `/v1/messages` request of class
+  `auxiliary` that judges whether the agent is done), relayed on the
+  subscription; and, from the desktop app, the first message to
+  `claude.ai/api/organizations/<org>/dust/generate_title_and_branch` for the
+  session title. A turn's main request, and the auxiliary requests that name
+  the session's model, go to the backend.
 
 ## Choosing a local model
 
 - In any session: `/model <id>`. Claude Code first sends the id a one-token
-  request, which the backend answers, then uses it.
+  request, which the backend answers, then uses it. Typed into the desktop
+  app's composer it starts the session on that id, shown as an unsupported
+  model, with no picker row needed.
 - In Claude Code's own picker: the rows from the bootstrap answer, from the
   session after the one that fetched it (the list is cached).
 - In the desktop app's picker: rows appear only when the desktop app's own
@@ -78,7 +88,14 @@ even where it is trusted.
   through the same setting, so a proxy for every scheme fails certificate
   checks across the machine. Every program that follows the system proxy then
   sends its HTTPS through the router as well, tunnelled untouched except for
-  the two hosts.
+  the two hosts. A selected row is remembered; with the rows gone the picker
+  falls back to an Anthropic model.
+- In a desktop session on the desktop's own machine: the app starts Claude
+  Code with `HTTPS_PROXY` and `HTTP_PROXY` both set to the system proxy's
+  address and `NODE_USE_SYSTEM_CA=1`, so such a session goes through the
+  listener with no settings of its own. Commands it runs inherit
+  `HTTP_PROXY` too, and their plain-HTTP requests are answered 405. An SSH
+  session gets neither variable; the remote machine's settings decide.
 
 ## The kill switch
 
