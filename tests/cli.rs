@@ -660,7 +660,7 @@ fn intercept_off_and_on_flip_the_switch_status_reports() {
         .assert()
         .success()
         .stdout(predicate::str::contains("127.0.0.1:18788"))
-        .stdout(predicate::str::contains("no CA"));
+        .stdout(predicate::str::contains("no intercept CA"));
     bin()
         .args(["--config", path, "intercept", "off"])
         .assert()

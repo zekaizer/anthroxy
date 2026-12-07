@@ -165,14 +165,12 @@ impl Config {
     }
 }
 
-/// Canonical forms that later layers rely on: backend URLs carry no trailing
-/// slash, so `url + path` never produces `//`; a leading `~/` in paths means
-/// the home directory.
+/// Canonical forms that later layers rely on: backend URLs and intercept
+/// origins carry no trailing slash, so `url + path` never produces `//`; a
+/// leading `~/` in paths means the home directory.
 fn normalize(config: &mut Config) {
     for backend in config.backends.values_mut() {
-        while backend.url.ends_with('/') {
-            backend.url.pop();
-        }
+        trim_trailing_slashes(&mut backend.url);
     }
     if let Some(dir) = &mut config.logging.body_dir {
         expand_home(dir);
@@ -184,10 +182,14 @@ fn normalize(config: &mut Config) {
     if let Some(intercept) = &mut config.intercept {
         expand_home(&mut intercept.ca_dir);
         for url in intercept.origins.values_mut() {
-            while url.ends_with('/') {
-                url.pop();
-            }
+            trim_trailing_slashes(url);
         }
+    }
+}
+
+fn trim_trailing_slashes(url: &mut String) {
+    while url.ends_with('/') {
+        url.pop();
     }
 }
 

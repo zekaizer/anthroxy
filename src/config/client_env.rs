@@ -20,10 +20,16 @@ pub enum EnvFormat {
 pub fn host(config: &Config, explicit: Option<&str>) -> String {
     explicit
         .map(bracket_ipv6)
-        .unwrap_or_else(|| match config.server.listen.ip() {
-            ip if ip.is_unspecified() => "localhost".to_owned(),
-            ip => bracket_ipv6(&ip.to_string()),
-        })
+        .unwrap_or_else(|| listen_host(config.server.listen))
+}
+
+/// The host a client on this machine reaches `listen` at: `localhost` when
+/// it binds every interface.
+fn listen_host(listen: std::net::SocketAddr) -> String {
+    match listen.ip() {
+        ip if ip.is_unspecified() => "localhost".to_owned(),
+        ip => bracket_ipv6(&ip.to_string()),
+    }
 }
 
 /// `http://<host>:<listen port>`.
@@ -63,12 +69,11 @@ pub fn intercept_vars(config: &Config) -> Option<Vec<(&'static str, String)>> {
     Some(vec![
         (
             "HTTPS_PROXY",
-            match intercept.listen.ip() {
-                ip if ip.is_unspecified() => {
-                    format!("http://localhost:{}", intercept.listen.port())
-                }
-                _ => format!("http://{}", intercept.listen),
-            },
+            format!(
+                "http://{}:{}",
+                listen_host(intercept.listen),
+                intercept.listen.port()
+            ),
         ),
         (
             "NODE_EXTRA_CA_CERTS",

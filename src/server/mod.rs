@@ -179,27 +179,11 @@ impl Server {
         });
         let intercept = match self.intercept {
             Some((listener, authority, ca_dir)) => {
-                let state = self.state.clone();
                 let context = crate::intercept::listener::Context {
                     authority,
                     switch: crate::intercept::switch::Switch::new(ca_dir),
                     app: routes::build_intercept(self.state.clone()),
-                    tunnel_to: Box::new(move |host| {
-                        let origin = crate::intercept::origin(
-                            state.snapshot().config.intercept.as_ref(),
-                            host,
-                        );
-                        reqwest::Url::parse(&origin)
-                            .ok()
-                            .and_then(|url| {
-                                Some(format!(
-                                    "{}:{}",
-                                    url.host_str()?,
-                                    url.port_or_known_default()?
-                                ))
-                            })
-                            .unwrap_or_else(|| format!("{host}:443"))
-                    }),
+                    state: self.state.clone(),
                     head_timeout: self.head_timeout,
                 };
                 Some(crate::intercept::listener::serve(

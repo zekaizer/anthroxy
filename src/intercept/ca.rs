@@ -148,9 +148,9 @@ impl Authority {
         })
     }
 
-    /// The TLS configuration presenting a leaf for `host`; `None` for a host
-    /// that is not intercepted.
-    pub fn server_config(&self, host: &str) -> Option<Result<Arc<ServerConfig>, CaError>> {
+    /// The TLS configuration presenting a leaf for `host`, one of
+    /// [`HOSTS`].
+    pub fn server_config(&self, host: &'static str) -> Result<Arc<ServerConfig>, CaError> {
         self.server_config_on(host, today())
     }
 
@@ -158,10 +158,9 @@ impl Authority {
     /// [`RENEW_DAYS`] before it ends, a fresh one from then on.
     fn server_config_on(
         &self,
-        host: &str,
+        host: &'static str,
         today: jiff::civil::Date,
-    ) -> Option<Result<Arc<ServerConfig>, CaError>> {
-        let host = *HOSTS.iter().find(|h| **h == host)?;
+    ) -> Result<Arc<ServerConfig>, CaError> {
         let mut leaves = self
             .leaves
             .lock()
@@ -169,9 +168,9 @@ impl Authority {
         if let Some(leaf) = leaves.get(host)
             && today < leaf.renew_on
         {
-            return Some(Ok(leaf.config.clone()));
+            return Ok(leaf.config.clone());
         }
-        Some(self.issue(host, today).inspect(|config| {
+        self.issue(host, today).inspect(|config| {
             let renew_on = today
                 .checked_add(jiff::Span::new().days(LEAF_DAYS - RENEW_DAYS))
                 .expect("within range");
@@ -182,7 +181,7 @@ impl Authority {
                     renew_on,
                 },
             );
-        }))
+        })
     }
 
     /// A fresh leaf for `host`, whatever the host, valid from the day before
@@ -299,13 +298,12 @@ mod tests {
         init(dir.path()).unwrap();
         let authority = Authority::load(dir.path()).unwrap();
         for host in HOSTS {
-            let server = authority.server_config(host).unwrap().unwrap();
+            let server = authority.server_config(host).unwrap();
             assert_eq!(server.alpn_protocols, vec![b"http/1.1".to_vec()]);
             handshake(server, trusting(dir.path()), host)
                 .await
                 .unwrap_or_else(|e| panic!("{host}: {e}"));
         }
-        assert!(authority.server_config("example.com").is_none());
     }
 
     #[tokio::test]
@@ -329,19 +327,14 @@ mod tests {
         init(dir.path()).unwrap();
         let authority = Authority::load(dir.path()).unwrap();
         let day = |offset: i64| today().checked_add(jiff::Span::new().days(offset)).unwrap();
-        let leaf = |offset| {
-            authority
-                .server_config_on(API_HOST, day(offset))
-                .unwrap()
-                .unwrap()
-        };
+        let leaf = |offset| authority.server_config_on(API_HOST, day(offset)).unwrap();
         let first = leaf(0);
         assert!(Arc::ptr_eq(&first, &leaf(LEAF_DAYS - RENEW_DAYS - 1)));
         let renewed = leaf(LEAF_DAYS - RENEW_DAYS);
         assert!(!Arc::ptr_eq(&first, &renewed));
         assert!(Arc::ptr_eq(&renewed, &leaf(LEAF_DAYS - RENEW_DAYS + 1)));
         assert!(Arc::ptr_eq(
-            &authority.server_config(API_HOST).unwrap().unwrap(),
+            &authority.server_config(API_HOST).unwrap(),
             &renewed
         ));
     }

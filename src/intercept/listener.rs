@@ -18,7 +18,7 @@ use tokio_rustls::rustls;
 use super::ca::Authority;
 use super::switch::Switch;
 use super::{HOSTS, Intercepted, plain};
-use crate::server::stopped;
+use crate::server::{AppState, stopped};
 use crate::text::short;
 
 /// Largest `CONNECT` head read.
@@ -28,6 +28,8 @@ const TUNNEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a terminated connection checks the switch; once it is off, the
 /// connection closes after the response in flight.
 const SWITCH_POLL: Duration = Duration::from_secs(1);
+/// The answer to a `CONNECT` once the far end is there.
+const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
 /// What a connection needs besides its socket.
 pub struct Context {
@@ -35,9 +37,16 @@ pub struct Context {
     pub switch: Switch,
     /// Serves each request of a terminated connection.
     pub app: Router,
-    /// Where an intercepted host's tunnel goes: `host:port` of its origin.
-    pub tunnel_to: Box<dyn Fn(&'static str) -> String + Send + Sync>,
+    /// Whose current configuration names each intercepted host's origin.
+    pub state: AppState,
     pub head_timeout: Duration,
+}
+
+impl Context {
+    /// Where an intercepted host's tunnel goes.
+    fn tunnel_to(&self, host: &str) -> String {
+        super::tunnel_target(self.state.snapshot().config.intercept.as_ref(), host)
+    }
 }
 
 /// Serves `listener` until `stop` turns true, then has every connection
@@ -98,7 +107,7 @@ async fn connection(
         Some(host) if context.switch.intercepts(host) => {
             terminate(stream, peer, host, context, stop).await;
         }
-        Some(host) => tunnel(stream, &(context.tunnel_to)(host), stop).await,
+        Some(host) => tunnel(stream, &context.tunnel_to(host), stop).await,
         None => tunnel(stream, target, stop).await,
     }
 }
@@ -140,11 +149,7 @@ async fn tunnel(mut stream: TcpStream, target: &str, stop: watch::Receiver<bool>
     let Some(far) = dial(&mut stream, target).await else {
         return;
     };
-    if stream
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .await
-        .is_err()
-    {
+    if stream.write_all(ESTABLISHED).await.is_err() {
         return;
     }
     splice(stream, far, stop).await;
@@ -202,18 +207,13 @@ async fn terminate(
     mut stop: watch::Receiver<bool>,
 ) {
     let config = match context.authority.server_config(host) {
-        Some(Ok(config)) => config,
-        Some(Err(error)) => {
+        Ok(config) => config,
+        Err(error) => {
             tracing::error!(host, %error, "cannot issue a leaf; tunnelling the connection");
-            return tunnel(stream, &(context.tunnel_to)(host), stop).await;
+            return tunnel(stream, &context.tunnel_to(host), stop).await;
         }
-        None => unreachable!("an intercepted host has a leaf"),
     };
-    if stream
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .await
-        .is_err()
-    {
+    if stream.write_all(ESTABLISHED).await.is_err() {
         return;
     }
     let accepted = tokio::time::timeout(
@@ -254,7 +254,7 @@ async fn terminate(
 /// Resolves once `host` is no longer intercepted, checked every
 /// [`SWITCH_POLL`].
 async fn switched_off(switch: &Switch, host: &str) {
-    let mut poll = tokio::time::interval(SWITCH_POLL);
+    let mut poll = tokio::time::interval_at(tokio::time::Instant::now() + SWITCH_POLL, SWITCH_POLL);
     while switch.intercepts(host) {
         poll.tick().await;
     }

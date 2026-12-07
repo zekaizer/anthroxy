@@ -66,13 +66,12 @@ fn state(on: bool) -> &'static str {
 
 fn status(intercept: &InterceptConfig, style: &Style) {
     let dir = &intercept.ca_dir;
-    let has_ca = dir.join(ca::KEY_FILE).exists() && dir.join(ca::CERT_FILE).exists();
     println!("listen        {}", intercept.listen);
     println!(
         "CA            {}",
-        match has_ca {
-            true => display_path(&dir.join(ca::CERT_FILE)),
-            false => style.warn("no CA; create one with `anthroxy intercept init`"),
+        match ca::Authority::load(dir) {
+            Ok(_) => display_path(&dir.join(ca::CERT_FILE)),
+            Err(error) => style.warn(&error.to_string()),
         }
     );
     println!("interception  {}", state(switch::is_on(dir)));

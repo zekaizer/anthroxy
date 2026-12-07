@@ -31,7 +31,7 @@ pub fn is_on(ca_dir: &Path) -> bool {
 
 /// The switch one listener consults.
 pub struct Switch {
-    ca_dir: PathBuf,
+    tunnel_file: PathBuf,
     /// Hosts whose client refused the leaf, tunnelled until the router
     /// restarts.
     refused: Mutex<HashSet<String>>,
@@ -40,14 +40,14 @@ pub struct Switch {
 impl Switch {
     pub fn new(ca_dir: PathBuf) -> Self {
         Self {
-            ca_dir,
+            tunnel_file: ca_dir.join(TUNNEL_FILE),
             refused: Mutex::new(HashSet::new()),
         }
     }
 
     /// Whether `host` is terminated rather than tunnelled.
     pub fn intercepts(&self, host: &str) -> bool {
-        is_on(&self.ca_dir) && !self.lock().contains(host)
+        !self.tunnel_file.exists() && !self.lock().contains(host)
     }
 
     /// Tunnels `host` from now on.
