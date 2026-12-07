@@ -122,6 +122,14 @@ mod tests {
     }
 
     #[test]
+    fn a_bracketed_host_without_a_port_gets_port_80() {
+        assert_eq!(
+            forward("GET http://[::1]/ HTTP/1.1\r\n\r\n").map(|f| f.target),
+            Some("[::1]:80".into())
+        );
+    }
+
+    #[test]
     fn anything_but_an_absolute_http_url_is_not_forwarded() {
         for head in [
             "GET / HTTP/1.1\r\nHost: a\r\n\r\n",

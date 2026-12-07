@@ -5,6 +5,9 @@ mod support;
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
+
+use futures_util::StreamExt;
 
 use serde_json::{Value, json};
 use support::mock_upstream::{Received, echo, json_response};
@@ -85,6 +88,34 @@ async fn connect(proxy: SocketAddr, target: &str) -> Result<TcpStream, String> {
         true => Ok(stream),
         false => Err(head.lines().next().unwrap_or_default().to_owned()),
     }
+}
+
+/// A TLS stream to `api.anthropic.com` through `proxy`, terminated by the
+/// router and trusting the CA in `ca_dir`.
+async fn terminated(
+    proxy: SocketAddr,
+    ca_dir: &Path,
+) -> tokio_rustls::client::TlsStream<TcpStream> {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::ring};
+
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(
+            CertificateDer::from_pem_file(ca_dir.join(anthroxy::intercept::ca::CERT_FILE)).unwrap(),
+        )
+        .unwrap();
+    let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let stream = connect(proxy, "api.anthropic.com:443").await.unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(tls))
+        .connect(ServerName::try_from("api.anthropic.com").unwrap(), stream)
+        .await
+        .unwrap()
 }
 
 /// Writes `bytes` and reads as many back.
@@ -301,6 +332,44 @@ async fn plain_http_is_forwarded_to_its_host_unread() {
 }
 
 #[tokio::test]
+async fn plain_http_to_an_unreachable_host_is_a_502() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{}", router.intercept.unwrap())).unwrap())
+        .build()
+        .unwrap();
+
+    let res = client.get("http://127.0.0.1:9/").send().await.unwrap();
+
+    assert_eq!(res.status(), 502);
+}
+
+#[tokio::test]
+async fn a_chunked_plain_http_body_is_forwarded_whole() {
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{}", router.intercept.unwrap())).unwrap())
+        .build()
+        .unwrap();
+    let parts = futures_util::stream::iter(["one,", "two,", "three"]).map(Ok::<_, std::io::Error>);
+
+    let res = client
+        .post(format!("{}/upload", origin.url()))
+        .body(reqwest::Body::wrap_stream(parts))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 200);
+    let sent = origin.last();
+    assert_eq!(sent.body.as_ref(), b"one,two,three");
+    assert_eq!(sent.header("transfer-encoding"), Some("chunked"));
+}
+
+#[tokio::test]
 async fn only_connect_is_accepted() {
     let ca = tempfile::tempdir().unwrap();
     let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
@@ -334,32 +403,10 @@ async fn the_tunnel_file_turns_interception_off_without_a_restart() {
 
 #[tokio::test]
 async fn turning_interception_off_closes_a_terminated_connection() {
-    use std::sync::Arc;
-    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
-    use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::ring};
-
     let origin = MockUpstream::start(echo).await;
     let ca = tempfile::tempdir().unwrap();
     let router = router(&origin.url(), &origin.url(), ca.path()).await;
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(
-            CertificateDer::from_pem_file(ca.path().join(anthroxy::intercept::ca::CERT_FILE))
-                .unwrap(),
-        )
-        .unwrap();
-    let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let stream = connect(router.intercept.unwrap(), "api.anthropic.com:443")
-        .await
-        .unwrap();
-    let mut stream = tokio_rustls::TlsConnector::from(Arc::new(tls))
-        .connect(ServerName::try_from("api.anthropic.com").unwrap(), stream)
-        .await
-        .unwrap();
+    let mut stream = terminated(router.intercept.unwrap(), ca.path()).await;
     stream
         .write_all(b"GET /v1/models HTTP/1.1\r\nhost: api.anthropic.com\r\n\r\n")
         .await
@@ -369,11 +416,42 @@ async fn turning_interception_off_closes_a_terminated_connection() {
     assert!(buf[..read].starts_with(b"HTTP/1.1 200"), "served while on");
 
     anthroxy::intercept::switch::set(ca.path(), false).unwrap();
-    let closed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
         while let Ok(1..) = stream.read(&mut buf).await {}
     })
     .await;
     assert!(closed.is_ok(), "the kept-alive connection closes");
+}
+
+#[tokio::test]
+async fn the_response_in_flight_finishes_when_interception_turns_off() {
+    let origin = MockUpstream::start(|_: &Received| {
+        let parts = futures_util::stream::iter(["first,", "last"]).then(|part| async move {
+            if part == "last" {
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+            }
+            Ok::<_, std::io::Error>(part)
+        });
+        axum::response::Response::builder()
+            .status(200)
+            .body(axum::body::Body::from_stream(parts))
+            .unwrap()
+    })
+    .await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&origin.url(), &origin.url(), ca.path()).await;
+    let mut stream = terminated(router.intercept.unwrap(), ca.path()).await;
+    stream
+        .write_all(b"GET /v1/models HTTP/1.1\r\nhost: api.anthropic.com\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    anthroxy::intercept::switch::set(ca.path(), false).unwrap();
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(6), stream.read_to_end(&mut got)).await;
+    let got = String::from_utf8_lossy(&got);
+    assert!(got.contains("first,") && got.contains("last"), "{got}");
 }
 
 #[tokio::test]
