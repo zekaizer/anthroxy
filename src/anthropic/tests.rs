@@ -215,6 +215,35 @@ fn a_body_that_is_not_an_error_document_is_not_reworded() {
 }
 
 #[test]
+fn an_overflow_is_answered_400_whatever_status_it_came_with() {
+    let overflow = Failure::new(
+        FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None }),
+        "too big",
+    );
+    for status in [200, 400, 413, 422, 500, 503] {
+        let upstream = StatusCode::from_u16(status).unwrap();
+        assert_eq!(
+            answer_status(&overflow, upstream),
+            StatusCode::BAD_REQUEST,
+            "{status}"
+        );
+    }
+    for (kind, status) in [
+        (FailureKind::Authentication, 401),
+        (FailureKind::RateLimit, 429),
+        (FailureKind::Authentication, 500),
+        (FailureKind::Upstream, 503),
+    ] {
+        let upstream = StatusCode::from_u16(status).unwrap();
+        assert_eq!(
+            answer_status(&Failure::new(kind, "no"), upstream),
+            upstream,
+            "{kind:?} keeps {status}"
+        );
+    }
+}
+
+#[test]
 fn a_context_overflow_is_decoded_from_its_wording_and_not_from_the_apis_own() {
     assert_eq!(
         decode_error(Some(400), VLLM_OVERFLOW.as_bytes()).kind,

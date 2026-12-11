@@ -4,8 +4,9 @@ use http::StatusCode;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::anthropic::{DecodeError, ErrorType};
+use crate::anthropic::DecodeError;
 use crate::body_field::{BodyEdits, BodyField};
+use crate::config::BackendKind;
 use crate::openai::ResponseError;
 
 fn chunk(delta: Value, finish: Option<&str>) -> String {
@@ -205,24 +206,153 @@ fn response_round_trips_through_the_ir() {
     );
 }
 
+/// LM Studio refusing a prompt over its context.
+const LM_STUDIO_OVERFLOW: &str = r#"{"error":"Engine protocol predict request returned 400: {\"error\":{\"code\":400,\"message\":\"request (60016 tokens) exceeds the available context size (8192 tokens), try increasing it\",\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":60016,\"n_ctx\":8192}}"}"#;
+
+/// vLLM's Messages endpoint refusing a prompt over the context window.
+const VLLM_OVERFLOW: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens. However, your prompt contains 9000 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt."}}"#;
+
+/// The status and the document of a reply the router wrote.
+fn written(reply: Option<Reply>) -> (StatusCode, Value) {
+    match reply {
+        Some(Reply {
+            status,
+            body: ReplyBody::Written(body),
+        }) => (status, serde_json::from_slice(&body).unwrap()),
+        other => panic!("not a written reply: {other:?}"),
+    }
+}
+
 #[test]
-fn upstream_errors_take_their_type_from_the_status() {
-    let doc = upstream_error(
-        StatusCode::UNAUTHORIZED,
-        br#"{"error": {"message": "bad key", "type": "invalid_request_error"}}"#,
+fn an_openai_backends_overflow_is_answered_400_with_the_sized_wording() {
+    for status in [400, 413, 500, 503] {
+        let status = StatusCode::from_u16(status).unwrap();
+        let refusal = refusal(
+            BackendKind::OpenAi,
+            status,
+            LM_STUDIO_OVERFLOW.as_bytes(),
+            "rtr_1",
+        );
+        assert!(refusal.failure.kind.overflow().is_some());
+        let (answered, document) = written(refusal.reply);
+        assert_eq!(answered, StatusCode::BAD_REQUEST, "{status}");
+        assert_eq!(document["error"]["type"], "invalid_request_error");
+        assert!(
+            document["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("prompt is too long: 60016 tokens > 8192 maximum (Engine protocol"),
+            "{document}"
+        );
+        assert_eq!(document["request_id"], "rtr_1");
+    }
+}
+
+#[test]
+fn an_openai_backends_other_failures_keep_their_status() {
+    let (status, document) = written(
+        refusal(
+            BackendKind::OpenAi,
+            StatusCode::UNAUTHORIZED,
+            br#"{"error": {"message": "bad key", "type": "invalid_request_error"}}"#,
+            "rtr_1",
+        )
+        .reply,
+    );
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(document["type"], "error");
+    assert_eq!(document["error"]["type"], "authentication_error");
+    assert_eq!(document["error"]["message"], "bad key");
+    assert_eq!(document["request_id"], "rtr_1");
+
+    let (status, document) = written(
+        refusal(
+            BackendKind::OpenAi,
+            StatusCode::SERVICE_UNAVAILABLE,
+            b"<html>gateway</html>",
+            "rtr_2",
+        )
+        .reply,
+    );
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(document["error"]["type"], "api_error");
+    assert_eq!(document["error"]["message"], "<html>gateway</html>");
+}
+
+#[test]
+fn an_anthropic_backends_overflow_is_reworded_and_answered_400() {
+    let reply = refusal(
+        BackendKind::Anthropic,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        VLLM_OVERFLOW.as_bytes(),
+        "rtr_1",
+    )
+    .reply
+    .unwrap();
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let ReplyBody::Reworded(body) = reply.body else {
+        panic!("{:?}", reply.body);
+    };
+    let document: Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("prompt is too long: 9000 tokens > 8192 maximum (This model's"),
+        "{document}"
+    );
+    assert_eq!(
+        document.get("request_id"),
+        None,
+        "the backend's fields only"
+    );
+
+    let worded = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 9000 tokens > 8192 maximum (This model's maximum context length is 8192 tokens.)"}}"#;
+    assert_eq!(
+        refusal(
+            BackendKind::Anthropic,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            worded.as_bytes(),
+            "rtr_1",
+        )
+        .reply,
+        Some(Reply {
+            status: StatusCode::BAD_REQUEST,
+            body: ReplyBody::AsSent,
+        }),
+        "a message already worded goes out as it came, on a 400"
+    );
+}
+
+#[test]
+fn other_anthropic_errors_and_every_passthrough_response_are_left_to_relay_as_sent() {
+    for (status, raw) in [
+        (
+            429,
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
+        ),
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+        ),
+        (500, "This model's maximum context length is 8192 tokens."),
+    ] {
+        let status = StatusCode::from_u16(status).unwrap();
+        let refusal = refusal(BackendKind::Anthropic, status, raw.as_bytes(), "rtr_1");
+        assert_eq!(refusal.reply, None, "{raw}");
+    }
+
+    let passthrough = refusal(
+        BackendKind::Passthrough,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        VLLM_OVERFLOW.as_bytes(),
         "rtr_1",
     );
-    assert_eq!(doc.error.kind, ErrorType::AuthenticationError);
-    assert_eq!(doc.error.message, "bad key");
-    assert_eq!(doc.request_id.as_deref(), Some("rtr_1"));
-    let html = upstream_error(
-        StatusCode::SERVICE_UNAVAILABLE,
-        b"<html>gateway</html>",
-        "rtr_2",
+    assert_eq!(passthrough.reply, None);
+    assert!(
+        passthrough.failure.kind.overflow().is_some(),
+        "decoded all the same"
     );
-    assert_eq!(doc.kind, "error");
-    assert_eq!(html.error.kind, ErrorType::ApiError);
-    assert_eq!(html.error.message, "<html>gateway</html>");
 }
 
 #[tokio::test]

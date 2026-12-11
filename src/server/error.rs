@@ -5,6 +5,7 @@ use http::StatusCode;
 
 use super::RequestId;
 use crate::anthropic::{DecodeError, ErrorResponse, ErrorType, PeekError};
+use crate::ir::Failure;
 use crate::routing::Registry;
 use crate::text::{cut, short};
 use crate::upstream::UpstreamError;
@@ -43,6 +44,11 @@ pub enum RouterError {
         cut(detail, 200)
     )]
     BadUpstreamResponse { backend: String, detail: String },
+    /// A 2xx body from an `openai` backend that is an error document reporting
+    /// a context overflow, answered as an overflow is anywhere else (ADR-0025).
+    /// Its text is cut; the response body carries the whole message.
+    #[error("{}", cut(&crate::anthropic::encode_error(.failure).error.message, 300))]
+    ContextExceeded { backend: String, failure: Failure },
     /// An intercepted request could not be relayed to its host (ADR-0023).
     #[error("cannot reach {host}: {}", cut(detail, 300))]
     Forward { host: String, detail: String },
@@ -74,6 +80,7 @@ impl RouterError {
             | RouterError::BodyTimeout(_)
             | RouterError::Translate { .. } => ErrorType::InvalidRequestError,
             RouterError::BodyTooLarge { .. } => ErrorType::RequestTooLarge,
+            RouterError::ContextExceeded { failure, .. } => ErrorType::from_kind(failure.kind),
             RouterError::UnknownModel { .. }
             | RouterError::NoRoute { .. }
             | RouterError::NotOnOpenAi { .. } => ErrorType::NotFoundError,
@@ -113,20 +120,33 @@ impl RouterError {
             )
             | RouterError::Translate { backend, .. }
             | RouterError::NotOnOpenAi { backend, .. }
-            | RouterError::BadUpstreamResponse { backend, .. } => Some(backend),
+            | RouterError::BadUpstreamResponse { backend, .. }
+            | RouterError::ContextExceeded { backend, .. } => Some(backend),
             _ => None,
         }
     }
 
     pub fn into_response(self, request_id: &RequestId) -> Response {
         let status = self.status();
-        let body = ErrorResponse::new(self.error_type(), self.to_string())
-            .with_request_id(request_id.as_str());
+        let message = match &self {
+            RouterError::ContextExceeded { failure, .. } => {
+                crate::anthropic::encode_error(failure).error.message
+            }
+            other => other.to_string(),
+        };
+        let body =
+            ErrorResponse::new(self.error_type(), message).with_request_id(request_id.as_str());
         let mut response = (status, axum::Json(body)).into_response();
         if let Some(backend) = self.backend() {
             response.headers_mut().insert(
                 crate::upstream::X_ROUTER_BACKEND.clone(),
                 crate::upstream::header_value(backend),
+            );
+        }
+        if let RouterError::ContextExceeded { .. } = self {
+            response.headers_mut().insert(
+                crate::anthropic::SHOULD_RETRY.clone(),
+                http::HeaderValue::from_static("false"),
             );
         }
         response
@@ -136,6 +156,60 @@ impl RouterError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_context_overflow_document_is_a_400_with_the_sized_wording() {
+        use crate::ir::{FailureKind, Overflow};
+        let error = RouterError::ContextExceeded {
+            backend: "lm".to_owned(),
+            failure: Failure::new(
+                FailureKind::ContextExceeded(Overflow::Prompt {
+                    tokens: 9000,
+                    limit: 8192,
+                }),
+                "request (9000 tokens) exceeds the available context size (8192 tokens)",
+            ),
+        };
+        let response = error.into_response(&RequestId("rtr_1".to_owned()));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.headers()["x-anthroxy-backend"], "lm");
+        assert_eq!(response.headers()["x-should-retry"], "false");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+        assert_eq!(
+            body["error"]["message"],
+            "prompt is too long: 9000 tokens > 8192 maximum (request (9000 tokens) exceeds the available context size (8192 tokens))"
+        );
+        assert_eq!(body["request_id"], "rtr_1");
+    }
+
+    #[tokio::test]
+    async fn a_long_overflow_message_is_cut_in_the_text_and_whole_in_the_body() {
+        use crate::ir::{FailureKind, Overflow};
+        let words = format!("line one\n{}", "w".repeat(3000));
+        let error = RouterError::ContextExceeded {
+            backend: "lm".to_owned(),
+            failure: Failure::new(
+                FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None }),
+                words.clone(),
+            ),
+        };
+        let text = error.to_string();
+        assert!(!text.contains('\n'), "{text}");
+        assert!(text.len() < 1000, "{} chars", text.len());
+        let response = error.into_response(&RequestId("rtr_1".to_owned()));
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["error"]["message"],
+            format!("prompt is too long: {words}")
+        );
+    }
 
     #[test]
     fn a_long_model_name_does_not_reach_the_message_in_full() {

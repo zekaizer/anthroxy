@@ -85,9 +85,17 @@ pub async fn body(
         duration_ms = started.elapsed().as_millis() as u64,
         "response body complete"
     );
-    let bad = |error: ResponseError| RouterError::BadUpstreamResponse {
-        backend: backend.to_owned(),
-        detail: error.to_string(),
+    let bad = |error: ResponseError| match error {
+        ResponseError::Backend(failure) if failure.kind.overflow().is_some() => {
+            RouterError::ContextExceeded {
+                backend: backend.to_owned(),
+                failure,
+            }
+        }
+        other => RouterError::BadUpstreamResponse {
+            backend: backend.to_owned(),
+            detail: other.to_string(),
+        },
     };
     let (content_type, body) = if stream {
         // The client reads events and nothing else, so a document is

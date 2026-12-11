@@ -1416,44 +1416,195 @@ async fn an_anthropic_backends_output_overflow_asks_for_a_smaller_max_tokens() {
 }
 
 #[tokio::test]
-async fn a_passthrough_backends_error_body_is_relayed_byte_for_byte() {
-    let upstream = MockUpstream::start(|req| {
-        if req.path_and_query.starts_with("/v1/models") {
-            json_response(
-                200,
-                json!({
-                    "data": [{
-                        "id": "claude-opus-4-5",
-                        "type": "model",
-                        "display_name": "Opus",
-                        "created_at": "2024-01-01T00:00:00Z"
-                    }],
-                    "has_more": false
-                }),
-            )
-        } else {
+async fn an_anthropic_backends_overflow_is_a_400_whatever_status_it_came_with() {
+    const WITH_MORE: &str = r#"{"type":"error","error":{"param":"messages","type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens. However, your prompt contains 9000 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt."},"request_id":"req_up"}"#;
+    for status in [500, 503] {
+        let upstream = MockUpstream::start(move |_| {
             Response::builder()
-                .status(400)
-                .header("content-type", "application/json")
-                .body(Body::from(VLLM_OVERFLOW))
+                .status(status)
+                .header("content-type", "application/json; charset=utf-8")
+                .body(Body::from(WITH_MORE))
                 .unwrap()
-        }
+        })
+        .await;
+        let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+        let res = router
+            .post("/v1/messages", &messages_body("fast"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 400, "{status}");
+        assert_eq!(
+            res.headers()["content-type"],
+            "application/json; charset=utf-8",
+            "a reworded document keeps the backend's content-type"
+        );
+        assert_eq!(res.headers()["x-anthroxy-backend"], "mock");
+        let mut expected: Value = serde_json::from_str(WITH_MORE).unwrap();
+        let words = expected["error"]["message"].as_str().unwrap().to_owned();
+        expected["error"]["message"] = Value::String(format!(
+            "prompt is too long: 9000 tokens > 8192 maximum ({words})"
+        ));
+        assert_eq!(
+            res.text().await.unwrap(),
+            serde_json::to_string(&expected).unwrap(),
+            "only the message changes"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_anthropic_backends_overflow_that_needs_no_rewording_is_a_400_as_it_came() {
+    const WORDED: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 9000 tokens > 8192 maximum (This model's maximum context length is 8192 tokens.)"}}"#;
+    let upstream = MockUpstream::start(|_| {
+        Response::builder()
+            .status(500)
+            .header("content-type", "application/json; charset=utf-8")
+            .header("x-should-retry", "true")
+            .body(Body::from(WORDED))
+            .unwrap()
     })
     .await;
-    let router = TestRouter::start(&passthrough_and_local(&upstream.url())).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
     let res = router
-        .http
-        .post(router.url("/v1/messages"))
-        .header("authorization", "Bearer sk-ant-oat01-test")
-        .header("anthropic-version", "2023-06-01")
-        .header("content-type", "application/json")
-        .body(messages_body("claude-opus-4-5").to_string())
+        .post("/v1/messages", &messages_body("fast"))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 400);
-    assert!(res.headers().get("x-anthroxy-backend").is_none());
-    assert_eq!(res.text().await.unwrap(), VLLM_OVERFLOW);
+    assert_eq!(
+        res.headers()["content-type"],
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(res.headers().get_all("x-should-retry").iter().count(), 1);
+    assert_eq!(res.headers()["x-should-retry"], "false");
+    assert_eq!(res.text().await.unwrap(), WORDED);
+}
+
+#[tokio::test]
+async fn an_anthropic_backends_overflow_it_cannot_reword_is_a_400_as_it_came() {
+    const LLAMA: &str = r#"{"error":{"code":500,"type":"exceed_context_size_error","message":"request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it"}}"#;
+    let upstream = MockUpstream::start(|_| {
+        Response::builder()
+            .status(500)
+            .header("content-type", "application/json; charset=utf-8")
+            .header("x-should-retry", "true")
+            .body(Body::from(LLAMA))
+            .unwrap()
+    })
+    .await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(
+        res.headers()["content-type"],
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(res.headers().get_all("x-should-retry").iter().count(), 1);
+    assert_eq!(res.headers()["x-should-retry"], "false");
+    assert_eq!(res.text().await.unwrap(), LLAMA);
+}
+
+#[tokio::test]
+async fn an_anthropic_backends_overflow_tells_the_client_not_to_retry() {
+    let upstream = MockUpstream::start(|_| {
+        Response::builder()
+            .status(500)
+            .header("content-type", "application/json")
+            .header("x-should-retry", "true")
+            .header("retry-after", "7")
+            .header("x-trace", "t-1")
+            .body(Body::from(VLLM_OVERFLOW))
+            .unwrap()
+    })
+    .await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(
+        res.headers().get_all("x-should-retry").iter().count(),
+        1,
+        "replaced, not added"
+    );
+    assert_eq!(res.headers()["x-should-retry"], "false");
+    assert_eq!(res.headers()["retry-after"], "7");
+    assert_eq!(res.headers()["x-trace"], "t-1");
+}
+
+#[tokio::test]
+async fn an_anthropic_backends_body_that_is_no_error_document_keeps_its_status() {
+    const TEXT: &str = "This model's maximum context length is 8192 tokens.";
+    let upstream = MockUpstream::start(|_| {
+        Response::builder()
+            .status(500)
+            .header("content-type", "text/plain")
+            .header("x-should-retry", "true")
+            .body(Body::from(TEXT))
+            .unwrap()
+    })
+    .await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 500);
+    assert_eq!(res.headers()["x-should-retry"], "true");
+    assert_eq!(res.text().await.unwrap(), TEXT);
+}
+
+#[tokio::test]
+async fn a_passthrough_backends_overflow_keeps_its_status_and_bytes() {
+    for status in [400, 500] {
+        let upstream = MockUpstream::start(move |req| {
+            if req.path_and_query.starts_with("/v1/models") {
+                json_response(
+                    200,
+                    json!({
+                        "data": [{
+                            "id": "claude-opus-4-5",
+                            "type": "model",
+                            "display_name": "Opus",
+                            "created_at": "2024-01-01T00:00:00Z"
+                        }],
+                        "has_more": false
+                    }),
+                )
+            } else {
+                Response::builder()
+                    .status(status)
+                    .header("content-type", "application/json")
+                    .header("x-should-retry", "true")
+                    .body(Body::from(VLLM_OVERFLOW))
+                    .unwrap()
+            }
+        })
+        .await;
+        let router = TestRouter::start(&passthrough_and_local(&upstream.url())).await;
+        let res = router
+            .http
+            .post(router.url("/v1/messages"))
+            .header("authorization", "Bearer sk-ant-oat01-test")
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json")
+            .body(messages_body("claude-opus-4-5").to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status);
+        assert!(res.headers().get("x-anthroxy-backend").is_none());
+        assert_eq!(res.headers()["x-should-retry"], "true");
+        assert_eq!(res.text().await.unwrap(), VLLM_OVERFLOW);
+    }
 }
 
 #[tokio::test]

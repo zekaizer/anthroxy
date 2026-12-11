@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use http::StatusCode;
+use http::{HeaderName, StatusCode};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -174,6 +174,22 @@ impl ErrorResponse {
 
     pub fn status(&self) -> StatusCode {
         self.error.kind.status()
+    }
+}
+
+/// The header that tells Claude Code whether to send a refused request again.
+/// It sends a 400 again when the header says `true`, and compacts at once on a
+/// 5xx when it says `false`; a context overflow is answered with `false`.
+pub static SHOULD_RETRY: HeaderName = HeaderName::from_static("x-should-retry");
+
+/// The status the client is answered with for `failure`, refused with
+/// `upstream`: kept, except for a context overflow, which takes the status of
+/// its error type (400) whatever the origin used. Claude Code compacts on that
+/// 400 at once, where a 5xx first goes through its retries.
+pub fn answer_status(failure: &Failure, upstream: StatusCode) -> StatusCode {
+    match failure.kind {
+        FailureKind::ContextExceeded(_) => ErrorType::from_kind(failure.kind).status(),
+        _ => upstream,
     }
 }
 
