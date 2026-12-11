@@ -32,15 +32,27 @@ body that has not arrived whole two minutes after its head, 413 over
 router will not follow one, and neither should Claude Code), its credential
 cannot be obtained, or its `header_command` fails. Backend errors are relayed with their status, and an
 Anthropic backend's body byte-for-byte: Claude Code recovers from some
-rejections by matching the backend's wording. The one change is to a context
-overflow worded the backend's own way, as vLLM's Messages endpoint does: its
-message gains the `prompt is too long: ` start Claude Code compacts on, and the
-rest of the document stays as sent. A `passthrough` backend's body is never
-touched. An `openai` backend's error body is always converted to an Anthropic
-error document carrying the backend's own message (type from the status); a
-failure in the middle of its stream is one `error` event. A backend's response
-headers, `retry-after` and `x-should-retry` included, are relayed for every
-backend kind; only hop-by-hop headers and `content-length` are dropped.
+rejections by matching the backend's wording. A `passthrough` backend's
+response is never touched. An `openai` backend's error body is always converted
+to an Anthropic error document carrying the backend's own message (type from
+the status); a failure in the middle of its stream is one `error` event. A
+backend's response headers, `retry-after` and `x-should-retry` included, are
+relayed for every backend kind; only hop-by-hop headers and `content-length`
+are dropped.
+
+A context overflow is the exception (ADR-0025). When the router reads one in an
+`openai` or `anthropic` backend's error response, or in an `openai` backend's
+2xx error document whether the request streamed or not, the client gets HTTP
+400 and `x-should-retry: false`, whatever the backend sent. The message starts
+`prompt is too long: N tokens > M maximum` when the backend's words show a
+prompt that fills the window, ``input length and `max_tokens` exceed context
+limit: A + B > C`` when they show a prompt that fits and an output that does
+not, and `prompt is too long: ` otherwise; the backend's words follow. An
+Anthropic error document keeps every other field and its `content-type`. A body
+from an `anthropic` backend that is not an Anthropic error document keeps its
+bytes and `content-type`. Inside an `openai` backend's event stream the
+overflow is an `error` event with the same message, on a 200. An `anthropic`
+backend's event stream is relayed as it came.
 
 With `[intercept]`, a second listener accepts `CONNECT` and plain-HTTP
 requests in absolute form, which it forwards to their host unread (a head

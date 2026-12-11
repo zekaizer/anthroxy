@@ -131,19 +131,43 @@ A 4xx/5xx from the backend keeps its status — that is what the transport said
 and what a retry policy reads — so a server that answers `500` with
 `invalid_api_key` reaches the client as HTTP 500 carrying
 `authentication_error`. The type and the status may disagree that way; the type
-is the more honest of the two. The message is the backend's own, with nothing
-in front of it (ADR-0020). A failure inside the stream (connection lost,
-malformed frame, an error frame) is one `error` event carrying the same kind.
+is the more honest of the two. A context overflow is the one exception, below.
+The message is the backend's own, with nothing in front of it (ADR-0020). A
+failure inside the stream (connection lost, malformed frame, an error frame) is
+one `error` event carrying the same kind. `translate::refusal` decides the
+status and body the client gets for a backend's error response, whatever the
+backend's kind.
 
 A request over the model's context window is its own kind,
 `FailureKind::ContextExceeded`, recognised by both codecs from names or wording
-listed in the `CONTEXT_EXCEEDED` table of `src/ir/failure.rs`, whatever the
-status. The Anthropic codec writes it as `invalid_request_error` with the
-message `prompt is too long: ` and the backend's own words, the wording Claude
-Code compacts on; a new server's wording is one row in that table. An
-`anthropic` backend's error document whose message matches the table, such as
-vLLM's Messages endpoint sends, is relayed with only that start added
-(`anthropic::reword_error`).
+listed in the `CONTEXT_EXCEEDED` table of `src/ir/overflow.rs`, whatever the
+status. It carries an `ir::Overflow`: the sizes the backend's message gives,
+read through the `SIZES` table beside it. The Anthropic codec chooses the
+message from those sizes alone (ADR-0025):
+
+| The backend's words show | Message |
+| --- | --- |
+| a prompt that fills the window or is over it | `prompt is too long: N tokens > M maximum (<backend's words>)` |
+| a prompt that fits, with prompt and requested output over the window | ``input length and `max_tokens` exceed context limit: A + B > C (<backend's words>)`` |
+| no sizes that show either | `prompt is too long: <backend's words>` |
+
+Claude Code compacts on the first and third. It sizes its summary request to
+`M` when it can read the numbers, and lowers `max_tokens` instead of compacting
+on the second. A new server's wording is one row in each table, and a row of
+`SIZES` is added only for a sentence the server's source writes.
+
+The client gets HTTP 400 and `x-should-retry: false` for an overflow, whatever
+status and `x-should-retry` the backend sent, since Claude Code retries a 5xx
+for minutes before it compacts. That holds for an `openai` backend's error
+response, for its 2xx error document whether the request streamed or not, and
+for an `anthropic` backend's error response. An Anthropic error document, as
+vLLM's Messages endpoint sends, keeps every other field and its `content-type`,
+and only its message is reworded (`anthropic::reword_error`). A message that
+already starts with either wording is kept as well, and so is a body that is
+not an Anthropic error document. Inside an `openai` backend's event stream the
+status is already out, so the overflow is one `error` event on a 200, with the
+message the document form carries. An `anthropic` backend's event stream is
+relayed as it came.
 
 ## What the IR buys
 
