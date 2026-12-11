@@ -233,6 +233,12 @@ impl ClientEnv {
         out
     }
 
+    /// The value for `claude --settings`: the `modelSettings` fragment as
+    /// compact JSON. `None` when no window reaches the floor.
+    pub fn settings_argument(&self) -> Option<String> {
+        self.model_settings().map(|settings| settings.to_string())
+    }
+
     /// `{"modelSettings": {<name>: {"autoCompactWindow": <window>}}}`; `None`
     /// when no window reaches the floor.
     fn model_settings(&self) -> Option<serde_json::Value> {
@@ -260,9 +266,11 @@ impl ClientEnv {
             return;
         };
         out.push_str(
-            "# Claude Code reads each model's window from its settings. Merge this into\n",
+            "# Claude Code reads each model's window from its settings. `anthroxy claude`\n",
         );
-        out.push_str("# ~/.claude/settings.json:\n");
+        out.push_str(
+            "# passes them with --settings; elsewhere merge this into ~/.claude/settings.json:\n",
+        );
         out.push_str(&format!("# {settings}\n"));
     }
 }
@@ -474,6 +482,24 @@ mod tests {
             assert!(!out.contains("modelSettings"), "{out}");
             assert!(!out.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), "{out}");
         }
+        assert_eq!(env.settings_argument(), None);
+    }
+
+    #[test]
+    fn the_settings_argument_is_the_fragment_as_compact_json() {
+        let declared = windowed();
+        let argument = ClientEnv::gateway(&declared, "http://x")
+            .unwrap()
+            .settings_argument()
+            .unwrap();
+        assert!(!argument.contains(['\n', ' ']), "{argument}");
+        let parsed: serde_json::Value = serde_json::from_str(&argument).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({"modelSettings": fragment(&declared)})
+        );
+        let bare = ClientEnv::gateway(&config("127.0.0.1:8787"), "http://x").unwrap();
+        assert_eq!(bare.settings_argument(), None);
     }
 
     #[test]

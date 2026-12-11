@@ -1405,7 +1405,7 @@ fn fake_claude(dir: &std::path::Path) -> std::path::PathBuf {
     std::fs::write(
         &script,
         "#!/bin/sh\n\
-         for name in ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL HTTPS_PROXY NODE_EXTRA_CA_CERTS CLAUDE_CODE_ENTRYPOINT KEPT; do\n\
+         for name in ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL CLAUDE_CODE_MAX_CONTEXT_TOKENS HTTPS_PROXY NODE_EXTRA_CA_CERTS CLAUDE_CODE_ENTRYPOINT KEPT; do\n\
            eval \"value=\\${$name-<unset>}\"; echo \"$name=$value\"\n\
          done\n\
          for arg in \"$@\"; do echo \"arg=$arg\"; done\n\
@@ -1475,7 +1475,77 @@ fn claude_starts_with_the_gateway_variables_and_its_own_arguments() {
         stdout.ends_with("arg=-p\narg=hi there\narg=--model\narg=x\n"),
         "{stdout}"
     );
+    assert!(
+        !stdout.contains("arg=--settings"),
+        "no model declares a window"
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("through the router"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_passes_the_model_settings_before_its_own_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _router) = listening_config(dir.path(), "context_window = 262144\n");
+    let bin = fake_claude(dir.path());
+
+    let out = bin_with_path(&bin)
+        .args(["--config", path.to_str().unwrap(), "claude", "-p", "hi"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.ends_with(
+            "arg=--settings\narg={\"modelSettings\":{\"smart\":{\"autoCompactWindow\":262144}}}\narg=-p\narg=hi\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144\n"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_leaves_the_arguments_alone_when_the_user_passes_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _router) = listening_config(dir.path(), "context_window = 262144\n");
+    let bin = fake_claude(dir.path());
+
+    for given in [
+        &["--settings", "mine.json"][..],
+        &["--settings=mine.json"][..],
+    ] {
+        let out = bin_with_path(&bin)
+            .args(["--config", path.to_str().unwrap(), "claude"])
+            .args(given)
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let passed: Vec<&str> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("arg="))
+            .collect();
+        assert_eq!(passed, given, "{stdout}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("the model windows are not passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1503,6 +1573,7 @@ fn claude_intercept_starts_with_the_proxy_and_drops_gateway_variables() {
         ])
         .env("ANTHROPIC_BASE_URL", "http://left.over:1")
         .env("ANTHROPIC_AUTH_TOKEN", "left-over")
+        .env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "123456")
         .output()
         .unwrap();
 
@@ -1529,6 +1600,10 @@ fn claude_intercept_starts_with_the_proxy_and_drops_gateway_variables() {
     assert!(stdout.contains("ANTHROPIC_BASE_URL=<unset>\n"), "{stdout}");
     assert!(
         stdout.contains("ANTHROPIC_AUTH_TOKEN=<unset>\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS=<unset>\n"),
         "{stdout}"
     );
     assert!(stdout.ends_with("arg=--resume\n"), "{stdout}");

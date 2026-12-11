@@ -275,8 +275,11 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   Claude Code ignores a smaller one. Its context gauge and the point where it
   compacts follow that window once the fragment is in its settings. The JSON
   format holds it beside `env`; the shell and PowerShell formats print it as
-  one comment line to copy into `~/.claude/settings.json`. ADR-0024 records why
-  the window is declared here.
+  one comment line to copy into `~/.claude/settings.json`. `anthroxy claude`
+  passes it as `--settings` before the arguments it was given. When those
+  arguments carry their own `--settings`, it passes them unchanged and says
+  that the windows were not passed. ADR-0024 records why the window is
+  declared here.
 
 ### Credentials
 
