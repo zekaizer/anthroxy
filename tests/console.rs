@@ -214,6 +214,53 @@ async fn status_reports_the_running_configuration_without_its_secrets() {
 }
 
 #[tokio::test]
+async fn an_overflow_hints_declaring_the_window_with_the_limit_it_named() {
+    for (limit, hint) in [
+        (
+            131072,
+            json!({
+                "summary": "the conversation outgrew the context window of `mock-fast-v1`; declare it with `context_window` on the [[models]] entry that serves it, and Claude Code compacts before the backend refuses (`anthroxy env` and `anthroxy claude` pass it on)",
+                "snippet": "context_window = 131072"
+            }),
+        ),
+        (
+            8192,
+            json!({
+                "summary": "the conversation outgrew the context window of `mock-fast-v1`, 8192 tokens, which is below the 100000 tokens Claude Code takes for one model, so Claude Code compacts when the backend refuses",
+                "snippet": null
+            }),
+        ),
+    ] {
+        let upstream = MockUpstream::start(move |_| {
+            json_response(
+                500,
+                json!({"type": "error", "error": {"type": "invalid_request_error", "message": format!("This model's maximum context length is {limit} tokens. However, your prompt contains 140000 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt.")}}),
+            )
+        })
+        .await;
+        let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+        let res = router
+            .post("/v1/messages", &messages_body("fast"))
+            .send()
+            .await
+            .unwrap();
+        let id = res.headers()["x-request-id"].to_str().unwrap().to_owned();
+        assert_eq!(res.status(), 400);
+        let _ = res.text().await;
+
+        let mut detail = Value::Null;
+        for _ in 0..100 {
+            detail = api(&router, &format!("/api/requests/{id}")).await;
+            if detail["hints"].as_array().is_some_and(|h| !h.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(detail["hints"], json!([hint]), "{detail}");
+    }
+}
+
+#[tokio::test]
 async fn requests_show_what_is_in_flight_and_what_finished() {
     let upstream = MockUpstream::start(|received| {
         if received.json()["model"] == "smart" {

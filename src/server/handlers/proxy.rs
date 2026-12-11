@@ -335,6 +335,7 @@ async fn handle(
         // can grow a hint past that.
         let text = String::from_utf8_lossy(&raw[..raw.len().min(ERROR_BODY_BYTES)]);
         let set_paths = body_rules.set_fields.paths();
+        let refusal = translate::refusal(backend.kind, status, &raw, request_id.as_str());
         note(exchange, |e| {
             e.upstream_error(
                 &raw,
@@ -346,10 +347,10 @@ async fn handle(
                     set_fields: &set_paths,
                     status: status.as_u16(),
                     body: &text,
+                    overflow: refusal.failure.kind.overflow(),
                 }),
             )
         });
-        let refusal = translate::refusal(backend.kind, status, &raw, request_id.as_str());
         let (bytes, content_type) = match refusal.reply {
             None => (raw, content_type),
             Some(reply) => {

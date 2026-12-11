@@ -68,8 +68,9 @@ pub fn largest_window(config: &Config) -> Option<u64> {
     config.models.iter().filter_map(|m| m.context_window).max()
 }
 
-/// Claude Code ignores an `autoCompactWindow` below this, so none is written.
-const AUTO_COMPACT_FLOOR: u64 = 100_000;
+/// The smallest `autoCompactWindow` Claude Code takes for a model; it ignores
+/// a smaller one, so none is written.
+pub const AUTO_COMPACT_FLOOR: u64 = 100_000;
 
 /// What Claude Code is told to reach the router, derived from the
 /// configuration when it is built and not changed afterwards.
