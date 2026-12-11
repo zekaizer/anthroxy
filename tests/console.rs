@@ -494,6 +494,27 @@ async fn env_states_the_largest_declared_window() {
 }
 
 #[tokio::test]
+async fn env_shows_the_model_settings_in_every_format() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(
+        &upstream.url(),
+        "context_window = 262144\n",
+    ))
+    .await;
+    let env = api(&router, "/api/env").await;
+    let line = "# {\"modelSettings\":{\"smart\":{\"autoCompactWindow\":262144}}}\n";
+    for format in ["sh", "powershell"] {
+        let text = env[format].as_str().unwrap();
+        assert!(text.contains(line), "{format}: {text}");
+    }
+    let json: Value = serde_json::from_str(env["json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        json["modelSettings"],
+        json!({"smart": {"autoCompactWindow": 262144}})
+    );
+}
+
+#[tokio::test]
 async fn a_probe_changes_nothing_the_environment_says() {
     let upstream = MockUpstream::start(backend).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;

@@ -269,8 +269,14 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   view shows it per model. `anthroxy env`, and the console's environment view,
   set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the largest declared window, the
   window Claude Code assumes for a model it does not recognise; with no
-  declared window the variable is left out. ADR-0024 records why the window is
-  declared here.
+  declared window the variable is left out. Beside the variables they print a
+  settings fragment, `{"modelSettings": {<name>: {"autoCompactWindow": N}}}`,
+  with the id and every alias of each model whose window is at least 100000;
+  Claude Code ignores a smaller one. Its context gauge and the point where it
+  compacts follow that window once the fragment is in its settings. The JSON
+  format holds it beside `env`; the shell and PowerShell formats print it as
+  one comment line to copy into `~/.claude/settings.json`. ADR-0024 records why
+  the window is declared here.
 
 ### Credentials
 
@@ -385,10 +391,11 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
 
 ## What Claude Code decides for itself
 
-Four things users often try to fix here cannot be fixed here: which models reach
-the `/model` picker (ids must contain `claude` or `anthropic`), the context
-window the gauge believes (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), whether MCP tool
-definitions are sent up front (`ENABLE_TOOL_SEARCH`), and the model names Claude
-Code reaches for on its own for session titles and small tasks (give a model
-those names as `aliases`, or set `routing.default_model`). See [What Claude Code
-decides](claude-code.md).
+Three things users often try to fix here cannot be fixed here: which models
+reach the `/model` picker (ids must contain `claude` or `anthropic`), whether
+MCP tool definitions are sent up front (`ENABLE_TOOL_SEARCH`), and the model
+names Claude Code reaches for on its own for session titles and small tasks
+(give a model those names as `aliases`, or set `routing.default_model`). The
+context window its gauge believes is decided there too, from the settings and
+variables it is given; `context_window` above is how the router hands it a
+model's window. See [What Claude Code decides](claude-code.md).

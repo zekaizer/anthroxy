@@ -640,6 +640,64 @@ fn env_sets_the_assumed_window_to_the_largest_declared_one() {
         .stdout(predicate::str::contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS").not());
 }
 
+#[test]
+fn env_prints_the_model_settings_beside_the_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(
+        dir.path(),
+        "context_window = 262144\n\n[[models]]\nid = \"tiny\"\nbackend = \"mock\"\ncontext_window = 32768\n",
+    );
+    let run = |format: &str| -> String {
+        let out = bin()
+            .args([
+                "--config",
+                path.to_str().unwrap(),
+                "env",
+                "--format",
+                format,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    let expected = serde_json::json!({"smart": {"autoCompactWindow": 262144}});
+    let json: serde_json::Value = serde_json::from_str(&run("json")).unwrap();
+    assert_eq!(json["modelSettings"], expected);
+    assert_eq!(json["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "262144");
+    for format in ["sh", "powershell"] {
+        let out = run(format);
+        let line = out
+            .lines()
+            .filter_map(|line| line.strip_prefix("# "))
+            .find(|line| line.starts_with('{'))
+            .unwrap_or_else(|| panic!("no fragment line in {out}"));
+        let fragment: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(fragment["modelSettings"], expected, "{out}");
+    }
+}
+
+#[test]
+fn env_without_a_declared_window_prints_no_model_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), "");
+    for format in ["sh", "powershell", "json"] {
+        bin()
+            .args([
+                "--config",
+                path.to_str().unwrap(),
+                "env",
+                "--format",
+                format,
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("modelSettings").not());
+    }
+}
+
 /// A configuration intercepting on `127.0.0.1:18788` with its CA under `dir`.
 fn intercept_config(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let ca = dir.join("intercept");

@@ -1,5 +1,6 @@
-//! The environment variables that point Claude Code at the router, rendered
-//! for a POSIX shell, PowerShell or `settings.json`.
+//! The environment variables that point Claude Code at the router and the
+//! settings it reads per model, rendered for a POSIX shell, PowerShell or
+//! `settings.json`.
 
 use std::net::Ipv6Addr;
 
@@ -11,7 +12,8 @@ pub enum EnvFormat {
     Sh,
     /// `$env:NAME = "value"` lines for PowerShell on the Windows host
     Powershell,
-    /// An `"env"` object to paste into ~/.claude/settings.json
+    /// An `"env"` object, and `"modelSettings"` when a model declares a
+    /// window, to paste into ~/.claude/settings.json
     Json,
 }
 
@@ -66,6 +68,9 @@ pub fn largest_window(config: &Config) -> Option<u64> {
     config.models.iter().filter_map(|m| m.context_window).max()
 }
 
+/// Claude Code ignores an `autoCompactWindow` below this, so none is written.
+const AUTO_COMPACT_FLOOR: u64 = 100_000;
+
 /// What Claude Code is told to reach the router, derived from the
 /// configuration when it is built and not changed afterwards.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +78,10 @@ pub struct ClientEnv {
     entry: Entry,
     /// In output order.
     vars: Vec<(&'static str, String)>,
+    /// `autoCompactWindow` by model id, then by its aliases, in configuration
+    /// order, for each declared window of at least [`AUTO_COMPACT_FLOOR`].
+    /// Empty for the intercepting listener.
+    windows: Vec<(String, u64)>,
 }
 
 /// The way in Claude Code is pointed at.
@@ -107,9 +116,21 @@ impl ClientEnv {
             vars.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
         }
         vars.push(("ANTHROPIC_MODEL", default_model));
+        let windows = config
+            .models
+            .iter()
+            .filter_map(|m| Some((m, m.context_window?)))
+            .filter(|(_, window)| *window >= AUTO_COMPACT_FLOOR)
+            .flat_map(|(m, window)| {
+                std::iter::once(&m.id)
+                    .chain(&m.aliases)
+                    .map(move |name| (name.clone(), window))
+            })
+            .collect();
         Ok(Self {
             entry: Entry::Gateway,
             vars,
+            windows,
         })
     }
 
@@ -138,6 +159,7 @@ impl ClientEnv {
         Some(Self {
             entry: Entry::Intercept,
             vars,
+            windows: Vec::new(),
         })
     }
 
@@ -182,12 +204,14 @@ impl ClientEnv {
                         out.push_str("# ~/.claude/settings.json: use --format json there.\n");
                     }
                 }
+                self.push_settings_note(&mut out);
             }
             EnvFormat::Powershell => {
                 out.push_str("# Point Claude Code at anthroxy (PowerShell)\n");
                 for (name, value) in &self.vars {
                     out.push_str(&format!("$env:{name} = {}\n", powershell_quote(value)));
                 }
+                self.push_settings_note(&mut out);
             }
             EnvFormat::Json => {
                 let map: serde_json::Map<String, serde_json::Value> = self
@@ -195,14 +219,51 @@ impl ClientEnv {
                     .iter()
                     .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.clone())))
                     .collect();
-                out.push_str(
-                    &serde_json::to_string_pretty(&serde_json::json!({ "env": map }))
-                        .expect("serializes"),
-                );
+                let mut settings = serde_json::json!({ "env": map });
+                if let Some(serde_json::Value::Object(model_settings)) = self.model_settings() {
+                    settings
+                        .as_object_mut()
+                        .expect("an object")
+                        .extend(model_settings);
+                }
+                out.push_str(&serde_json::to_string_pretty(&settings).expect("serializes"));
                 out.push('\n');
             }
         }
         out
+    }
+
+    /// `{"modelSettings": {<name>: {"autoCompactWindow": <window>}}}`; `None`
+    /// when no window reaches the floor.
+    fn model_settings(&self) -> Option<serde_json::Value> {
+        if self.windows.is_empty() {
+            return None;
+        }
+        let by_name: serde_json::Map<String, serde_json::Value> = self
+            .windows
+            .iter()
+            .map(|(name, window)| {
+                (
+                    name.clone(),
+                    serde_json::json!({ "autoCompactWindow": window }),
+                )
+            })
+            .collect();
+        Some(serde_json::json!({ "modelSettings": by_name }))
+    }
+
+    /// Comment lines saying where the windows go, then the fragment as one
+    /// line of compact JSON, so the whole output can be pasted into a shell
+    /// and the line copied whole.
+    fn push_settings_note(&self, out: &mut String) {
+        let Some(settings) = self.model_settings() else {
+            return;
+        };
+        out.push_str(
+            "# Claude Code reads each model's window from its settings. Merge this into\n",
+        );
+        out.push_str("# ~/.claude/settings.json:\n");
+        out.push_str(&format!("# {settings}\n"));
     }
 }
 
@@ -322,10 +383,95 @@ mod tests {
     }
 
     #[test]
-    fn without_a_declared_window_there_is_no_assumed_window() {
+    fn without_a_declared_window_there_is_neither_the_assumed_window_nor_the_fragment() {
         let config = config("127.0.0.1:8787");
         for format in [EnvFormat::Sh, EnvFormat::Powershell, EnvFormat::Json] {
             let out = render_for(&config, None, format);
+            assert!(!out.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), "{out}");
+            assert!(!out.contains("modelSettings"), "{out}");
+        }
+    }
+
+    /// The `modelSettings` object of the JSON format.
+    fn fragment(config: &Config) -> serde_json::Value {
+        let json: serde_json::Value =
+            serde_json::from_str(&render_for(config, None, EnvFormat::Json)).unwrap();
+        json["modelSettings"].clone()
+    }
+
+    #[test]
+    fn the_fragment_names_the_id_and_every_alias_in_configuration_order() {
+        let fragment = fragment(&windowed());
+        let names: Vec<&str> = fragment
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, ["big", "mid", "claude-haiku-4-5"]);
+        assert_eq!(
+            fragment["big"],
+            serde_json::json!({"autoCompactWindow": 1000000})
+        );
+        assert_eq!(fragment["mid"]["autoCompactWindow"], 262144);
+        assert_eq!(fragment["claude-haiku-4-5"]["autoCompactWindow"], 262144);
+    }
+
+    #[test]
+    fn a_window_below_100000_is_left_out_of_the_fragment() {
+        let windowed = fragment(&windowed());
+        assert!(windowed.get("small").is_none(), "{windowed}");
+        assert!(windowed.get("bare").is_none(), "{windowed}");
+        let text = "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\ncontext_window = 99999\n[[models]]\nid = \"n\"\nbackend = \"a\"\ncontext_window = 100000\n";
+        let edge = fragment(&Config::parse(text, |_| None).unwrap());
+        assert_eq!(
+            edge,
+            serde_json::json!({"n": {"autoCompactWindow": 100000}})
+        );
+    }
+
+    #[test]
+    fn the_shell_formats_carry_the_fragment_as_one_comment_line_of_json() {
+        let config = windowed();
+        let expected = serde_json::json!({"modelSettings": fragment(&config)});
+        for format in [EnvFormat::Sh, EnvFormat::Powershell] {
+            let out = render_for(&config, None, format);
+            let line = out
+                .lines()
+                .find_map(|line| line.strip_prefix("# {"))
+                .unwrap_or_else(|| panic!("no fragment line in {out}"));
+            let json: serde_json::Value = serde_json::from_str(&format!("{{{line}")).unwrap();
+            assert_eq!(json, expected, "{out}");
+            assert!(out.contains("~/.claude/settings.json"), "{out}");
+        }
+    }
+
+    #[test]
+    fn the_shell_output_with_the_fragment_runs_as_it_is() {
+        let out = render_for(&windowed(), None, EnvFormat::Sh);
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{out}printf %s \"$ANTHROPIC_MODEL\""))
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "big");
+    }
+
+    #[test]
+    fn the_intercept_entry_carries_no_fragment() {
+        let text = format!(
+            "{}[intercept]\nlisten = \"127.0.0.1:8788\"\n",
+            "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\ncontext_window = 262144\n"
+        );
+        let env = ClientEnv::intercept(&Config::parse(&text, |_| None).unwrap()).unwrap();
+        for format in [EnvFormat::Sh, EnvFormat::Powershell, EnvFormat::Json] {
+            let out = env.render(format, false);
+            assert!(!out.contains("modelSettings"), "{out}");
             assert!(!out.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), "{out}");
         }
     }

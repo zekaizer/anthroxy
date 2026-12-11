@@ -2418,7 +2418,7 @@ async function loadEnv(box) {
     h("p", { class: "note" }, `Base URL ${env.base_url}; this browser is ${env.viewer}. `,
       env.largest_context_window
         ? [h("code", null, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"), " is the largest ", h("code", null, "context_window"), " declared on [[models]]."]
-        : ["Declare ", h("code", null, "context_window"), " on a [[models]] entry to add ", h("code", null, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"), "; the probe lists the windows backends report."]));
+        : ["Declare ", h("code", null, "context_window"), " on a [[models]] entry to add ", h("code", null, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"), " and the ", h("code", null, "modelSettings"), " fragment; the probe lists the windows backends report."]));
 }
 
 function probePanel(box) {
