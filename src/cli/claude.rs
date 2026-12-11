@@ -9,7 +9,7 @@ use std::time::Duration;
 use clap::Args;
 
 use super::Cli;
-use crate::config::client_env;
+use crate::config::client_env::{self, ClientEnv};
 use crate::intercept::ca;
 
 /// How long the router has to accept the check's connection.
@@ -52,14 +52,14 @@ pub fn run(cli: &Cli, args: &ClaudeArgs) -> anyhow::Result<()> {
                 intercept.ca_dir.display()
             );
         }
-        let vars = client_env::intercept_vars(&config).expect("the configuration has [intercept]");
-        let proxy = vars[0].1.clone();
+        let env = ClientEnv::intercept(&config).expect("the configuration has [intercept]");
+        let proxy = env.vars()[0].1.clone();
         // Left in the environment, they would send every request through the
         // gateway, off the subscription.
         for name in client_env::GATEWAY_NAMES {
             command.env_remove(name);
         }
-        command.envs(vars);
+        command.envs(env.vars().iter().cloned());
         let through = format!(
             "the intercepting listener at {proxy}: the subscription stays, [[models]] models take their route"
         );
@@ -67,7 +67,7 @@ pub fn run(cli: &Cli, args: &ClaudeArgs) -> anyhow::Result<()> {
     } else {
         let host = client_env::host(&config, args.host.as_deref());
         let base = client_env::base_url(&config, &host);
-        command.envs(client_env::vars(&config, &base)?);
+        command.envs(ClientEnv::gateway(&config, &base)?.vars().iter().cloned());
         let through = format!("the router at {base}");
         (base, through)
     };

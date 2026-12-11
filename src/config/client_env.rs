@@ -49,8 +49,8 @@ pub fn launcher(config_path: Option<&std::path::Path>, intercept: bool) -> Strin
     format!("anthroxy{config} claude{mode}")
 }
 
-/// Every variable [`vars`] can set: what a session meant for the
-/// intercepting listener must not inherit.
+/// Every variable [`ClientEnv::gateway`] can set: what a session meant for
+/// the intercepting listener must not inherit.
 pub const GATEWAY_NAMES: [&str; 6] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
@@ -66,112 +66,144 @@ pub fn largest_window(config: &Config) -> Option<u64> {
     config.models.iter().filter_map(|m| m.context_window).max()
 }
 
-/// The variables, in output order. Fails only when `/v1` needs a token that
-/// is in a variable it cannot read.
-pub fn vars(
-    config: &Config,
-    base_url: &str,
-) -> Result<Vec<(&'static str, String)>, EnvSecretError> {
-    let default_model = config
-        .routing
-        .default_model
-        .clone()
-        .or_else(|| config.models.first().map(|m| m.id.clone()))
-        .unwrap_or_default();
-    let mut vars = vec![("ANTHROPIC_BASE_URL", base_url.to_owned())];
-    if config.server.v1_auth != super::V1Auth::None {
-        vars.push(("ANTHROPIC_AUTH_TOKEN", config.server.token.resolve()?));
-    }
-    vars.push(("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1".to_owned()));
-    vars.push((
-        "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
-        "1".to_owned(),
-    ));
-    if let Some(window) = largest_window(config) {
-        vars.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
-    }
-    vars.push(("ANTHROPIC_MODEL", default_model));
-    Ok(vars)
+/// What Claude Code is told to reach the router, derived from the
+/// configuration when it is built and not changed afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientEnv {
+    entry: Entry,
+    /// In output order.
+    vars: Vec<(&'static str, String)>,
 }
 
-/// `HTTPS_PROXY` at the intercepting listener and `NODE_EXTRA_CA_CERTS` at
-/// its CA; `None` without `[intercept]`.
-pub fn intercept_vars(config: &Config) -> Option<Vec<(&'static str, String)>> {
-    let intercept = config.intercept.as_ref()?;
-    Some(vec![
-        (
-            "HTTPS_PROXY",
-            format!(
-                "http://{}:{}",
-                listen_host(intercept.listen),
-                intercept.listen.port()
+/// The way in Claude Code is pointed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// `ANTHROPIC_BASE_URL` at the router.
+    Gateway,
+    /// The intercepting listener as Claude Code's HTTPS proxy.
+    Intercept,
+}
+
+impl ClientEnv {
+    /// The variables for the router at `base_url`. Fails only when `/v1`
+    /// needs a token that is in a variable it cannot read.
+    pub fn gateway(config: &Config, base_url: &str) -> Result<Self, EnvSecretError> {
+        let default_model = config
+            .routing
+            .default_model
+            .clone()
+            .or_else(|| config.models.first().map(|m| m.id.clone()))
+            .unwrap_or_default();
+        let mut vars = vec![("ANTHROPIC_BASE_URL", base_url.to_owned())];
+        if config.server.v1_auth != super::V1Auth::None {
+            vars.push(("ANTHROPIC_AUTH_TOKEN", config.server.token.resolve()?));
+        }
+        vars.push(("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1".to_owned()));
+        vars.push((
+            "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
+            "1".to_owned(),
+        ));
+        if let Some(window) = largest_window(config) {
+            vars.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
+        }
+        vars.push(("ANTHROPIC_MODEL", default_model));
+        Ok(Self {
+            entry: Entry::Gateway,
+            vars,
+        })
+    }
+
+    /// `HTTPS_PROXY` at the intercepting listener and `NODE_EXTRA_CA_CERTS` at
+    /// its CA; `None` without `[intercept]`.
+    pub fn intercept(config: &Config) -> Option<Self> {
+        let intercept = config.intercept.as_ref()?;
+        let vars = vec![
+            (
+                "HTTPS_PROXY",
+                format!(
+                    "http://{}:{}",
+                    listen_host(intercept.listen),
+                    intercept.listen.port()
+                ),
             ),
-        ),
-        (
-            "NODE_EXTRA_CA_CERTS",
-            intercept
-                .ca_dir
-                .join(crate::intercept::ca::CERT_FILE)
-                .display()
-                .to_string(),
-        ),
-    ])
-}
-
-/// [`render`] for [`intercept_vars`].
-pub fn render_intercept(vars: &[(&str, String)], format: EnvFormat) -> String {
-    match format {
-        EnvFormat::Sh => {
-            let mut out =
-                String::from("# Send Claude Code through anthroxy's intercepting listener\n");
-            for (name, value) in vars {
-                out.push_str(&format!("export {name}={}\n", sh_quote(value)));
-            }
-            out.push_str("# A desktop app's SSH session reads these from the remote\n");
-            out.push_str("# ~/.claude/settings.json: use --format json there.\n");
-            out
-        }
-        _ => render(vars, format, false),
+            (
+                "NODE_EXTRA_CA_CERTS",
+                intercept
+                    .ca_dir
+                    .join(crate::intercept::ca::CERT_FILE)
+                    .display()
+                    .to_string(),
+            ),
+        ];
+        Some(Self {
+            entry: Entry::Intercept,
+            vars,
+        })
     }
-}
 
-/// `wsl_localhost` adds the note that the Windows host needs the
-/// distribution's address; only the shell format carries notes.
-pub fn render(vars: &[(&str, String)], format: EnvFormat, wsl_localhost: bool) -> String {
-    let mut out = String::new();
-    match format {
-        EnvFormat::Sh => {
-            out.push_str("# Point Claude Code at anthroxy (paste into your shell or profile)\n");
-            for (name, value) in vars {
-                out.push_str(&format!("export {name}={}\n", sh_quote(value)));
-            }
-            out.push_str(
-                "# ANTHROPIC_MODEL is the model Claude Code starts with; /model switches later.\n",
-            );
-            if wsl_localhost {
-                out.push_str("# From the Windows host: use this distribution's address instead of localhost\n");
-                out.push_str("#   (hostname -I) unless WSL networking is set to mirrored.\n");
-            }
-        }
-        EnvFormat::Powershell => {
-            out.push_str("# Point Claude Code at anthroxy (PowerShell)\n");
-            for (name, value) in vars {
-                out.push_str(&format!("$env:{name} = {}\n", powershell_quote(value)));
-            }
-        }
-        EnvFormat::Json => {
-            let map: serde_json::Map<String, serde_json::Value> = vars
-                .iter()
-                .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.clone())))
-                .collect();
-            out.push_str(
-                &serde_json::to_string_pretty(&serde_json::json!({ "env": map }))
-                    .expect("serializes"),
-            );
-            out.push('\n');
-        }
+    /// The variables, in output order. For the intercepting listener the
+    /// first is the proxy.
+    pub fn vars(&self) -> &[(&'static str, String)] {
+        &self.vars
     }
-    out
+
+    /// `wsl_localhost` adds the note that the Windows host needs the
+    /// distribution's address to the gateway's shell output; no other entry or
+    /// format carries it.
+    pub fn render(&self, format: EnvFormat, wsl_localhost: bool) -> String {
+        let mut out = String::new();
+        match format {
+            EnvFormat::Sh => {
+                out.push_str(match self.entry {
+                    Entry::Gateway => {
+                        "# Point Claude Code at anthroxy (paste into your shell or profile)\n"
+                    }
+                    Entry::Intercept => {
+                        "# Send Claude Code through anthroxy's intercepting listener\n"
+                    }
+                });
+                for (name, value) in &self.vars {
+                    out.push_str(&format!("export {name}={}\n", sh_quote(value)));
+                }
+                match self.entry {
+                    Entry::Gateway => {
+                        out.push_str(
+                            "# ANTHROPIC_MODEL is the model Claude Code starts with; /model switches later.\n",
+                        );
+                        if wsl_localhost {
+                            out.push_str("# From the Windows host: use this distribution's address instead of localhost\n");
+                            out.push_str(
+                                "#   (hostname -I) unless WSL networking is set to mirrored.\n",
+                            );
+                        }
+                    }
+                    Entry::Intercept => {
+                        out.push_str("# A desktop app's SSH session reads these from the remote\n");
+                        out.push_str("# ~/.claude/settings.json: use --format json there.\n");
+                    }
+                }
+            }
+            EnvFormat::Powershell => {
+                out.push_str("# Point Claude Code at anthroxy (PowerShell)\n");
+                for (name, value) in &self.vars {
+                    out.push_str(&format!("$env:{name} = {}\n", powershell_quote(value)));
+                }
+            }
+            EnvFormat::Json => {
+                let map: serde_json::Map<String, serde_json::Value> = self
+                    .vars
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.clone())))
+                    .collect();
+                out.push_str(
+                    &serde_json::to_string_pretty(&serde_json::json!({ "env": map }))
+                        .expect("serializes"),
+                );
+                out.push('\n');
+            }
+        }
+        out
+    }
 }
 
 /// Single quotes make every byte literal in a POSIX shell; only the quote
@@ -218,11 +250,9 @@ mod tests {
 
     fn render_for(config: &Config, explicit: Option<&str>, format: EnvFormat) -> String {
         let host = host(config, explicit);
-        render(
-            &vars(config, &base_url(config, &host)).unwrap(),
-            format,
-            false,
-        )
+        ClientEnv::gateway(config, &base_url(config, &host))
+            .unwrap()
+            .render(format, false)
     }
 
     #[test]
@@ -232,7 +262,7 @@ mod tests {
                 "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\n[intercept]\nlisten = \"{listen}\"\n"
             );
             let config = Config::parse(&text, |_| None).unwrap();
-            intercept_vars(&config).unwrap()[0].1.clone()
+            ClientEnv::intercept(&config).unwrap().vars()[0].1.clone()
         };
         assert_eq!(proxy("0.0.0.0:8788"), "http://localhost:8788");
         assert_eq!(proxy("[::]:8788"), "http://localhost:8788");
@@ -254,9 +284,9 @@ mod tests {
     }
 
     #[test]
-    fn gateway_names_hold_every_variable_vars_sets() {
-        for (name, _) in vars(&windowed(), "http://x").unwrap() {
-            assert!(GATEWAY_NAMES.contains(&name), "{name}");
+    fn gateway_names_hold_every_variable_the_gateway_sets() {
+        for (name, _) in ClientEnv::gateway(&windowed(), "http://x").unwrap().vars() {
+            assert!(GATEWAY_NAMES.contains(name), "{name}");
         }
     }
 
@@ -414,9 +444,18 @@ mod tests {
     #[test]
     fn the_windows_host_note_is_for_the_shell_only() {
         let config = config("0.0.0.0:8787");
-        let vars = vars(&config, "http://localhost:8787").unwrap();
-        assert!(render(&vars, EnvFormat::Sh, true).contains("From the Windows host"));
-        assert!(!render(&vars, EnvFormat::Sh, false).contains("From the Windows host"));
-        assert!(!render(&vars, EnvFormat::Powershell, true).contains("From the Windows host"));
+        let env = ClientEnv::gateway(&config, "http://localhost:8787").unwrap();
+        assert!(
+            env.render(EnvFormat::Sh, true)
+                .contains("From the Windows host")
+        );
+        assert!(
+            !env.render(EnvFormat::Sh, false)
+                .contains("From the Windows host")
+        );
+        assert!(
+            !env.render(EnvFormat::Powershell, true)
+                .contains("From the Windows host")
+        );
     }
 }
