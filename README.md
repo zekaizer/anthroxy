@@ -117,16 +117,17 @@ claude
 ```
 
 `anthroxy env --format powershell` prints the same for the Windows host;
-`--format json` prints an `"env"` block for `~/.claude/settings.json`.
+`--format json` prints an `"env"` block for `~/.claude/settings.json`, with
+`modelSettings` beside it when a model declares its window.
 
 Two surprises are worth knowing before the first session: **a model id that
 contains neither `claude` nor `anthropic` never reaches the `/model` picker**,
-and **Claude Code assumes a 200k context window for any model it does not
-recognise**. `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT`, which
-`anthroxy env` sets, makes it compact once the backend refuses the conversation
-as too long instead. `CLAUDE_CODE_MAX_CONTEXT_TOKENS` corrects the assumed
-window, but not for an id starting with `claude-`, which is why the example says
-`local-claude`. Both are decided inside Claude Code, not by the router — [What
+and **Claude Code assumes one context window for every model it does not
+recognise**, 1M from Claude Code 2.1.323 on and 200k before. A `context_window`
+of 100000 or more on a `[[models]]` entry gives that model its own window.
+`anthroxy claude` passes it to Claude Code as a setting, which Claude Code reads
+from 2.1.288 on, and `anthroxy env` prints it for a session started another way.
+Both are decided inside Claude Code, not by the router — [What
 Claude Code decides](docs/claude-code.md) explains them and the rest.
 
 ## Watching it run
