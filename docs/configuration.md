@@ -69,6 +69,7 @@ backend = "vllm"
 upstream_model = "Qwen/Qwen3.5-32B"          # what vLLM calls it (default: id)
 display_name = "Qwen 3.5 32B"                # /model picker label (default: id)
 aliases = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
+context_window = 262144                      # tokens of context it accepts (optional)
 # mid_conversation_system = "merge"           # overrides the backend's (openai kind only)
 
 [[models]]
@@ -259,6 +260,13 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   `mid_conversation_system`) wins over the preset's. The key is refused on any
   other kind. See [Client emulation presets](emulation.md) for the preset file
   and every key in it.
+
+### Models
+
+- `context_window` declares how many tokens of context a `[[models]]` entry's
+  model accepts. It is optional; zero is refused. Left out, the model has no
+  declared window. The console's configuration view shows it per model.
+  ADR-0024 records why the window is declared here.
 
 ### Credentials
 

@@ -1794,3 +1794,31 @@ fn intercept_origins_name_an_intercepted_host_and_an_origin() {
         "http://127.0.0.1:9"
     );
 }
+
+#[test]
+fn a_model_may_declare_its_context_window() {
+    let c = parse(&format!("{MINIMAL}context_window = 262144\n")).unwrap();
+    assert_eq!(c.models[0].context_window, Some(262144));
+    assert_eq!(parse(MINIMAL).unwrap().models[0].context_window, None);
+}
+
+#[test]
+fn a_zero_context_window_is_refused_with_the_models_index() {
+    let p = problems(&format!(
+        "{MINIMAL}\n[[models]]\nid = \"other\"\nbackend = \"local\"\ncontext_window = 0\n"
+    ));
+    assert_eq!(
+        p,
+        ["models[1].context_window must be positive; leave it out when the window is not known"]
+    );
+}
+
+#[test]
+fn the_masked_view_shows_a_models_context_window() {
+    let text = format!(
+        "{MINIMAL}context_window = 32768\n\n[[models]]\nid = \"other\"\nbackend = \"local\"\n"
+    );
+    let view = view::masked(&parse(&text).unwrap());
+    assert_eq!(view["models"][0]["context_window"], 32768);
+    assert_eq!(view["models"][1]["context_window"], serde_json::Value::Null);
+}

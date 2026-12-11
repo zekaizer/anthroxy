@@ -185,6 +185,8 @@ credential = { kind = "none" }
 #   display_name   label in the /model picker (defaults to id)
 #   aliases        extra ids routed here, e.g. Claude Code's built-in model
 #                  names so its background requests land on your backend
+#   context_window tokens of context the model accepts (optional); Claude
+#                  Code is told a window from 100000 tokens up
 # ---------------------------------------------------------------------------
 
 [[models]]
@@ -193,6 +195,7 @@ backend = "local"
 upstream_model = "gemma-4-e2b-it-qat"
 display_name = "Local (LM Studio)"
 aliases = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
+# context_window = 262144
 
 # [[models]]
 # id = "qwen"
@@ -260,6 +263,17 @@ mod tests {
         let config = Config::parse(&text, |_| None).unwrap_or_else(|e| panic!("{e}"));
         let emulate = config.backends["inhouse"].emulate.as_ref();
         assert_eq!(emulate.map(|key| key.preset.as_str()), Some("opencode"));
+    }
+
+    #[test]
+    fn the_commented_context_window_is_one_claude_code_follows_once_uncommented() {
+        let text = render("test-token").replace("# context_window = ", "context_window = ");
+        let config = Config::parse(&text, |_| None).unwrap_or_else(|e| panic!("{e}"));
+        let window = config.models[0].context_window;
+        assert!(
+            window.is_some_and(|w| w >= 100_000),
+            "Claude Code ignores a smaller window: {window:?}"
+        );
     }
 
     #[test]
