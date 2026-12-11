@@ -32,7 +32,7 @@ fn error_response_serializes_to_anthropic_shape() {
 #[test]
 fn a_context_overflow_is_reported_as_prompt_is_too_long() {
     let failure = crate::ir::Failure::new(
-        crate::ir::FailureKind::ContextExceeded,
+        crate::ir::FailureKind::ContextExceeded(crate::ir::Overflow::Unmeasured { limit: None }),
         "request (60016 tokens) exceeds the available context size (8192 tokens)",
     );
     assert_eq!(
@@ -102,12 +102,15 @@ fn other_error_documents_and_bodies_are_not_reworded() {
 fn a_context_overflow_is_decoded_from_its_wording_and_not_from_the_apis_own() {
     assert_eq!(
         decode_error(Some(400), VLLM_OVERFLOW.as_bytes()).kind,
-        crate::ir::FailureKind::ContextExceeded
+        crate::ir::FailureKind::ContextExceeded(crate::ir::Overflow::Prompt {
+            tokens: 9000,
+            limit: 8192
+        })
     );
     let named = r#"{"type":"error","error":{"type":"ContextLengthExceeded","message":"x"}}"#;
     assert_eq!(
         decode_error(None, named.as_bytes()).kind,
-        crate::ir::FailureKind::ContextExceeded
+        crate::ir::FailureKind::ContextExceeded(crate::ir::Overflow::Unmeasured { limit: None })
     );
     let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#;
     assert_eq!(

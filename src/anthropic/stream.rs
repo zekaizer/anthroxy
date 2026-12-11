@@ -497,7 +497,10 @@ mod tests {
     #[test]
     fn a_context_overflow_event_says_prompt_is_too_long() {
         let mut out = String::new();
-        let failure = Failure::new(FailureKind::ContextExceeded, "8192 tokens at most");
+        let failure = Failure::new(
+            FailureKind::ContextExceeded(crate::ir::Overflow::Unmeasured { limit: None }),
+            "8192 tokens at most",
+        );
         StreamEncoder::new("m").error(&failure, &mut out);
         assert_eq!(
             out,

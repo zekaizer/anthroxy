@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::ir::{
-    Failure, FailureKind, Image, Part, Request, RequestMessage, Role, Tool, ToolChoice,
+    Failure, FailureKind, Image, Overflow, Part, Request, RequestMessage, Role, Tool, ToolChoice,
 };
 
 fn request(messages: Vec<RequestMessage>) -> Request {
@@ -688,7 +688,8 @@ const LM_STUDIO_STREAMED_OVERFLOW: &str = r#"{"error":{"message":"Engine protoco
 
 #[test]
 fn a_context_overflow_is_recognised_by_its_name_or_its_words() {
-    let kind = |status: Option<u16>, raw: &str| decode_error(status, raw.as_bytes()).kind;
+    let overflows =
+        |status: Option<u16>, raw: &str| decode_error(status, raw.as_bytes()).kind.overflow();
     for name in [
         "context_length_exceeded",
         "exceed_context_size_error",
@@ -696,12 +697,8 @@ fn a_context_overflow_is_recognised_by_its_name_or_its_words() {
     ] {
         let as_type = json!({"error": {"message": "too big", "type": name}}).to_string();
         let as_code = json!({"error": {"message": "too big", "code": name}}).to_string();
-        assert_eq!(
-            kind(Some(400), &as_type),
-            FailureKind::ContextExceeded,
-            "{name}"
-        );
-        assert_eq!(kind(None, &as_code), FailureKind::ContextExceeded, "{name}");
+        assert!(overflows(Some(400), &as_type).is_some(), "{name}");
+        assert!(overflows(None, &as_code).is_some(), "{name}");
     }
     for message in [
         "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens",
@@ -712,17 +709,16 @@ fn a_context_overflow_is_recognised_by_its_name_or_its_words() {
         "litellm.ContextWindowExceededError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
     ] {
         let document = json!({"error": {"message": message, "type": "BadRequestError"}});
-        assert_eq!(
-            kind(Some(400), &document.to_string()),
-            FailureKind::ContextExceeded,
+        assert!(
+            overflows(Some(400), &document.to_string()).is_some(),
             "{message}"
         );
     }
     // The body's words are more specific than whatever status carried them.
     let vllm = r#"{"object":"error","message":"This model's maximum context length is 8192 tokens.","type":"BadRequestError","code":400}"#;
-    assert_eq!(kind(Some(500), vllm), FailureKind::ContextExceeded);
+    assert!(overflows(Some(500), vllm).is_some());
     assert_eq!(
-        kind(Some(400), r#"{"error": {"message": "bad tool schema"}}"#),
+        decode_error(Some(400), br#"{"error": {"message": "bad tool schema"}}"#).kind,
         FailureKind::InvalidRequest
     );
 }
@@ -732,26 +728,56 @@ fn a_context_overflow_name_is_matched_whatever_its_case_and_separators() {
     let camel = r#"{"error":{"type":"ContextLengthExceeded","message":"x"}}"#;
     assert_eq!(
         decode_error(None, camel.as_bytes()).kind,
-        FailureKind::ContextExceeded
+        FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None })
     );
 }
 
 #[test]
-fn lm_studio_overflows_are_context_overflows_with_its_message() {
+fn each_servers_overflow_decodes_with_the_sizes_its_words_give() {
     let detail = serde_json::from_str::<Value>(LM_STUDIO_OVERFLOW).unwrap()["error"]
         .as_str()
         .unwrap()
         .to_owned();
-    let failure = Failure::new(FailureKind::ContextExceeded, detail);
+    let lm_studio = Failure::new(
+        FailureKind::ContextExceeded(Overflow::Prompt {
+            tokens: 60016,
+            limit: 8192,
+        }),
+        detail,
+    );
     assert_eq!(
         decode_error(Some(400), LM_STUDIO_OVERFLOW.as_bytes()),
-        failure
+        lm_studio
     );
     assert_eq!(
         ChunkDecoder::new()
             .decode(LM_STUDIO_STREAMED_OVERFLOW)
             .unwrap(),
-        vec![Event::Error(failure)]
+        vec![Event::Error(lm_studio)],
+        "a streamed frame reads as the document does"
+    );
+
+    let vllm = r#"{"object":"error","message":"'max_tokens' or 'max_completion_tokens' is too large: 2000. This model's maximum context length is 8192 tokens and your request has 7000 input tokens (2000 > 8192 - 7000).","type":"BadRequestError","param":"max_tokens","code":400}"#;
+    assert_eq!(
+        decode_error(Some(400), vllm.as_bytes()).kind,
+        FailureKind::ContextExceeded(Overflow::Output {
+            prompt: 7000,
+            requested: 2000,
+            limit: 8192,
+        })
+    );
+    let llama_server = r#"{"error":{"code":400,"message":"request (8192 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":8192,"n_ctx":8192}}"#;
+    assert_eq!(
+        decode_error(Some(400), llama_server.as_bytes()).kind,
+        FailureKind::ContextExceeded(Overflow::Prompt {
+            tokens: 8192,
+            limit: 8192,
+        })
+    );
+    let unsized_words = r#"{"error":"The context size has been exceeded."}"#;
+    assert_eq!(
+        decode_error(Some(500), unsized_words.as_bytes()).kind,
+        FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None })
     );
 }
 

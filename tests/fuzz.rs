@@ -5,6 +5,7 @@
 
 use anthroxy::anthropic;
 use anthroxy::body_field::BodyField;
+use anthroxy::ir::Overflow;
 use anthroxy::openai;
 use anthroxy::sse;
 use anthroxy::translate;
@@ -408,5 +409,60 @@ fn preset_parsing_survives_arbitrary_files() {
             .map(|_| *rng.pick(&PRESET_LINES))
             .collect();
         let _ = anthroxy::config::Preset::parse("fuzz", &lines.join("\n"));
+    }
+}
+
+/// Words and numbers an overflow message is read from, and what sits between
+/// them.
+const OVERFLOW_WORDS: [&str; 24] = [
+    "maximum",
+    "context",
+    "length",
+    "is",
+    "available",
+    "size",
+    "max",
+    "contains",
+    "at least",
+    "input",
+    "tokens",
+    "in the messages",
+    "in the completion",
+    "too large",
+    "request",
+    "exceeds",
+    "8192",
+    "0",
+    "18446744073709551615",
+    "18446744073709551616",
+    "99999999999999999999999",
+    "(",
+    "é",
+    "",
+];
+
+#[test]
+fn overflow_reading_survives_arbitrary_text() {
+    let mut rng = Rng(0x0c7e_0f10);
+    for _ in 0..20_000u32 {
+        let words: Vec<&str> = (0..rng.upto(24))
+            .map(|_| *rng.pick(&OVERFLOW_WORDS))
+            .collect();
+        let message = words.join(rng.pick(&[" ", "", ", ", "\u{a0}", ",", "."]));
+        match anthroxy::ir::context_overflow(["context_length_exceeded"], &message) {
+            Some(Overflow::Prompt { tokens, limit }) => assert!(tokens >= limit, "{message}"),
+            Some(Overflow::Output {
+                prompt,
+                requested,
+                limit,
+            }) => {
+                assert!(prompt < limit, "{message}");
+                assert!(
+                    u128::from(prompt) + u128::from(requested) > u128::from(limit),
+                    "{message}"
+                );
+            }
+            Some(Overflow::Unmeasured { .. }) | None => {}
+        }
     }
 }
