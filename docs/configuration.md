@@ -265,7 +265,8 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
 
 - `context_window` declares how many tokens of context a `[[models]]` entry's
   model accepts. It is optional; zero is refused. Left out, the model has no
-  declared window. The console's configuration view shows it per model.
+  declared window. `GET /v1/models` lists it, and the console's configuration
+  view shows it per model.
   ADR-0024 records why the window is declared here.
 
 ### Credentials

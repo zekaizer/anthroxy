@@ -62,26 +62,6 @@ pub struct EffortOption {
     pub name: Option<String>,
 }
 
-impl ModelObject {
-    pub fn new(
-        id: impl Into<String>,
-        display_name: impl Into<String>,
-        created_at: impl Into<String>,
-    ) -> Self {
-        let display_name = display_name.into();
-        Self {
-            id: id.into(),
-            kind: "model".to_owned(),
-            name: Some(display_name.clone()),
-            display_name,
-            created_at: created_at.into(),
-            context_window: None,
-            runtime: None,
-            thinking: None,
-        }
-    }
-}
-
 /// Response body of `GET /v1/models`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelList {

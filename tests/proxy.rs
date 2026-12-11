@@ -127,6 +127,41 @@ async fn lists_configured_models_in_order() {
 }
 
 #[tokio::test]
+async fn a_configured_models_window_is_listed_and_an_undeclared_one_is_not() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(
+        &upstream.url(),
+        "context_window = 262144\n",
+    ))
+    .await;
+
+    let list: Value = router
+        .get("/v1/models")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(model_ids(&list), ["fast", "smart"]);
+    let fast = list["data"][0].as_object().unwrap();
+    assert!(!fast.contains_key("context_window"), "{list}");
+    assert!(!fast.contains_key("runtime"), "{list}");
+    assert_eq!(list["data"][1]["context_window"], 262144);
+    assert_eq!(list["data"][1]["runtime"]["max_input_tokens"], 262144);
+
+    let one: Value = router
+        .get("/v1/models/smart")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(one, list["data"][1], "one row, one shape");
+}
+
+#[tokio::test]
 async fn drops_configured_fields_before_forwarding() {
     let upstream = MockUpstream::start(echo).await;
     let config = format!(

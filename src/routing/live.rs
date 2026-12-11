@@ -93,6 +93,7 @@ impl LiveCatalog {
             display_name: m.display_name.clone(),
             aliases: Vec::new(),
             dialect: Arc::clone(&self.backend.dialect),
+            context_window: m.context_window,
         })
     }
 

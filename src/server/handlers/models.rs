@@ -10,12 +10,20 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 
-use crate::anthropic::{ModelList, ModelObject};
+use crate::anthropic::{ModelList, ModelObject, encode_model};
+use crate::ir::Model;
 use crate::routing::Route;
 use crate::server::{AppState, RequestId, RouterError, Snapshot};
 
 fn object(state: &AppState, route: &Route) -> ModelObject {
-    ModelObject::new(&route.id, &route.display_name, state.started_at.to_string())
+    encode_model(&Model {
+        id: route.id.clone(),
+        display_name: route.display_name.clone(),
+        created_at: Some(state.started_at),
+        context_window: route.context_window,
+        max_output_tokens: None,
+        effort: None,
+    })
 }
 
 pub async fn list(

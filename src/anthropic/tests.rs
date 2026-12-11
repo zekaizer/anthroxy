@@ -158,10 +158,17 @@ fn encode_model_writes_claude_code_catalog_fields() {
 
 #[test]
 fn model_list_fills_first_and_last() {
-    let list = ModelList::all(vec![
-        ModelObject::new("a", "A", "2026-01-01T00:00:00Z"),
-        ModelObject::new("b", "B", "2026-01-01T00:00:00Z"),
-    ]);
+    let row = |id: &str, display_name: &str| {
+        encode_model(&crate::ir::Model {
+            id: id.into(),
+            display_name: display_name.into(),
+            created_at: None,
+            context_window: None,
+            max_output_tokens: None,
+            effort: None,
+        })
+    };
+    let list = ModelList::all(vec![row("a", "A"), row("b", "B")]);
     assert_eq!(list.first_id.as_deref(), Some("a"));
     assert_eq!(list.last_id.as_deref(), Some("b"));
     assert!(!list.has_more);
