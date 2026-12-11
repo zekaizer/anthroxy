@@ -22,11 +22,15 @@ pub fn string_array<S: AsRef<str>>(values: &[S]) -> String {
 }
 
 /// A `[[models]]` entry serving `upstream_model` from `backend`, with the
-/// last path segment of the upstream name as its id.
-pub fn model_block(backend: &str, upstream_model: &str) -> String {
+/// last path segment of the upstream name as its id and `context_window` when
+/// the backend listed one.
+pub fn model_block(backend: &str, upstream_model: &str, context_window: Option<u64>) -> String {
     let id = upstream_model.rsplit('/').next().unwrap_or(upstream_model);
+    let window = context_window
+        .map(|tokens| format!("context_window = {tokens}\n"))
+        .unwrap_or_default();
     format!(
-        "[[models]]\nid = {}\nbackend = {}\nupstream_model = {}\n",
+        "[[models]]\nid = {}\nbackend = {}\nupstream_model = {}\n{window}",
         string(id),
         string(backend),
         string(upstream_model)
@@ -38,13 +42,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_model_block_parses_back() {
-        let block = model_block("vllm", "Qwen/Qwen3.5-32B");
-        let value: toml::Value = toml::from_str(&block).unwrap();
-        let model = &value["models"].as_array().unwrap()[0];
+    fn a_model_block_carries_the_listed_window_and_parses_back() {
+        let parse = |block: &str| -> toml::Value {
+            let value: toml::Value = toml::from_str(block).unwrap();
+            value["models"].as_array().unwrap()[0].clone()
+        };
+        let model = parse(&model_block("vllm", "Qwen/Qwen3.5-32B", Some(262144)));
         assert_eq!(model["id"].as_str(), Some("Qwen3.5-32B"));
         assert_eq!(model["backend"].as_str(), Some("vllm"));
         assert_eq!(model["upstream_model"].as_str(), Some("Qwen/Qwen3.5-32B"));
+        assert_eq!(model["context_window"].as_integer(), Some(262144));
+        let model = parse(&model_block("vllm", "Qwen/Qwen3.5-32B", None));
+        assert!(model.get("context_window").is_none(), "{model}");
     }
 
     #[test]

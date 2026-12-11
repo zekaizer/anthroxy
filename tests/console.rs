@@ -486,6 +486,30 @@ async fn probe_lists_each_backends_models_and_feeds_the_context_limit() {
 }
 
 #[tokio::test]
+async fn a_probe_snippet_carries_the_window_the_backend_listed() {
+    let upstream = MockUpstream::start(backend).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let (_, probe) = post_api(&router, "/api/probe", Value::Null).await;
+    let listed = &probe["backends"][0]["models"]["listed"];
+    let model = |index: usize| -> toml::Value {
+        let parsed: toml::Value =
+            toml::from_str(listed[index]["snippet"].as_str().unwrap()).unwrap();
+        parsed["models"][0].clone()
+    };
+    assert_eq!(model(1)["upstream_model"].as_str(), Some("smart"));
+    assert_eq!(
+        model(1)
+            .get("context_window")
+            .and_then(toml::Value::as_integer),
+        Some(65536)
+    );
+    assert!(
+        model(2).get("context_window").is_none(),
+        "a model listed without a window gets none"
+    );
+}
+
+#[tokio::test]
 async fn probe_gives_up_on_a_model_list_larger_than_it_buffers() {
     let upstream = MockUpstream::start(|received| match received.path_and_query.as_str() {
         "/v1/models" => Response::builder()

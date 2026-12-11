@@ -84,7 +84,7 @@ pub async fn probe(
                             "id": model.id,
                             "context_length": model.context_window,
                             "configured_as": configured,
-                            "snippet": snippet::model_block(&backend.name, &model.id),
+                            "snippet": snippet::model_block(&backend.name, &model.id, model.context_window),
                         })
                     })
                     .collect();
