@@ -1,7 +1,7 @@
 use clap::Args;
 
 use super::{Cli, is_wsl};
-use crate::config::client_env::{self, EnvFormat};
+use crate::config::client_env::{self, ClientEnv, EnvFormat};
 
 #[derive(Debug, Clone, Args)]
 pub struct EnvArgs {
@@ -19,15 +19,15 @@ pub struct EnvArgs {
 
 pub fn run(cli: &Cli, args: &EnvArgs) -> anyhow::Result<()> {
     let config = cli.load_config()?;
-    if args.intercept {
-        let vars = client_env::intercept_vars(&config)
+    let (env, wsl_localhost) = if args.intercept {
+        let env = ClientEnv::intercept(&config)
             .ok_or_else(|| anyhow::anyhow!("the configuration has no [intercept] table"))?;
-        print!("{}", client_env::render_intercept(&vars, args.format));
-        return Ok(());
-    }
-    let host = client_env::host(&config, args.host.as_deref());
-    let vars = client_env::vars(&config, &client_env::base_url(&config, &host))?;
-    let wsl_localhost = is_wsl() && host == "localhost";
-    print!("{}", client_env::render(&vars, args.format, wsl_localhost));
+        (env, false)
+    } else {
+        let host = client_env::host(&config, args.host.as_deref());
+        let env = ClientEnv::gateway(&config, &client_env::base_url(&config, &host))?;
+        (env, is_wsl() && host == "localhost")
+    };
+    print!("{}", env.render(args.format, wsl_localhost));
     Ok(())
 }

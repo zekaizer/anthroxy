@@ -1,8 +1,10 @@
-use http::StatusCode;
+use std::borrow::Cow;
+
+use http::{HeaderName, StatusCode};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::ir::{Failure, FailureKind, says_context_exceeded};
+use crate::ir::{Failure, FailureKind, Overflow, context_overflow};
 
 /// `error.type` values defined by the Anthropic API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -66,7 +68,7 @@ impl ErrorType {
     /// The type an IR failure is reported as.
     pub fn from_kind(kind: FailureKind) -> Self {
         match kind {
-            FailureKind::InvalidRequest | FailureKind::ContextExceeded => {
+            FailureKind::InvalidRequest | FailureKind::ContextExceeded(_) => {
                 ErrorType::InvalidRequestError
             }
             FailureKind::Authentication => ErrorType::AuthenticationError,
@@ -110,21 +112,40 @@ pub struct ErrorDetail {
     pub message: String,
 }
 
-/// How the API starts the message of a request over the context window;
-/// Claude Code compacts the conversation on it.
+/// How the API starts the message of a prompt over the context window;
+/// Claude Code compacts the conversation on it, and reads `N tokens > M` right
+/// after it.
 const PROMPT_TOO_LONG: &str = "prompt is too long: ";
 
-fn prompt_too_long(message: &str) -> String {
-    format!("{PROMPT_TOO_LONG}{message}")
+/// How the API starts the message of a prompt that fits with an output that
+/// does not; Claude Code lowers `max_tokens` on it instead of compacting.
+const MAX_TOKENS_OVERFLOW: &str = "input length and `max_tokens` exceed context limit: ";
+
+/// The message of a context overflow, chosen from its sizes alone. `words` is
+/// the origin's own message; it follows the numbers in parentheses, since
+/// Claude Code reads them only when no digit stands between the phrase and the
+/// first number.
+fn overflow_message(overflow: Overflow, words: &str) -> String {
+    match overflow {
+        Overflow::Prompt { tokens, limit } => {
+            format!("{PROMPT_TOO_LONG}{tokens} tokens > {limit} maximum ({words})")
+        }
+        Overflow::Output {
+            prompt,
+            requested,
+            limit,
+        } => format!("{MAX_TOKENS_OVERFLOW}{prompt} + {requested} > {limit} ({words})"),
+        Overflow::Unmeasured { .. } => format!("{PROMPT_TOO_LONG}{words}"),
+    }
 }
 
 impl ErrorDetail {
     /// The `error` object of a document and of an `error` event alike. A
-    /// context overflow is worded as the API words it, `prompt is too long: `
-    /// before the origin's message, since that is what a client compacts on.
+    /// context overflow is worded by [`overflow_message`]; every other kind
+    /// keeps the origin's message.
     pub fn from_failure(failure: &Failure) -> Self {
         let message = match failure.kind {
-            FailureKind::ContextExceeded => prompt_too_long(&failure.message),
+            FailureKind::ContextExceeded(overflow) => overflow_message(overflow, &failure.message),
             _ => failure.message.clone(),
         };
         Self {
@@ -156,6 +177,22 @@ impl ErrorResponse {
     }
 }
 
+/// The header that tells Claude Code whether to send a refused request again.
+/// It sends a 400 again when the header says `true`, and compacts at once on a
+/// 5xx when it says `false`; a context overflow is answered with `false`.
+pub static SHOULD_RETRY: HeaderName = HeaderName::from_static("x-should-retry");
+
+/// The status the client is answered with for `failure`, refused with
+/// `upstream`: kept, except for a context overflow, which takes the status of
+/// its error type (400) whatever the origin used. Claude Code compacts on that
+/// 400 at once, where a 5xx first goes through its retries.
+pub fn answer_status(failure: &Failure, upstream: StatusCode) -> StatusCode {
+    match failure.kind {
+        FailureKind::ContextExceeded(_) => ErrorType::from_kind(failure.kind).status(),
+        _ => upstream,
+    }
+}
+
 /// An IR failure as the error document the client reads.
 pub fn encode_error(failure: &Failure) -> ErrorResponse {
     ErrorResponse {
@@ -166,20 +203,20 @@ pub fn encode_error(failure: &Failure) -> ErrorResponse {
 }
 
 /// An Anthropic error body as an IR failure: a context overflow when its type
-/// or message says so, otherwise the document's own type when it names one
-/// the API defines, the status otherwise. `status` is absent when the body
-/// did not arrive with one.
+/// or message says so, with the sizes its message gives, otherwise the
+/// document's own type when it names one the API defines, the status
+/// otherwise. `status` is absent when the body did not arrive with one.
 pub fn decode_error(status: Option<u16>, raw: &[u8]) -> Failure {
     let document: Option<Value> = serde_json::from_slice(raw).ok();
     let error = document.as_ref().and_then(|d| d.get("error"));
     let name = error.and_then(|e| e.get("type")).and_then(Value::as_str);
     let text = error.and_then(|e| e.get("message")).and_then(Value::as_str);
-    let overflow = name.into_iter().chain(text).any(says_context_exceeded);
     let named = name.and_then(ErrorType::from_name).map(ErrorType::kind);
-    let kind = match named.or_else(|| status.map(FailureKind::from_status)) {
-        _ if overflow => FailureKind::ContextExceeded,
-        Some(kind) => kind,
-        None => FailureKind::Upstream,
+    let kind = match context_overflow(name, text.unwrap_or_default()) {
+        Some(overflow) => FailureKind::ContextExceeded(overflow),
+        None => named
+            .or_else(|| status.map(FailureKind::from_status))
+            .unwrap_or(FailureKind::Upstream),
     };
     let message = text.map(str::to_owned).unwrap_or_else(|| {
         String::from_utf8_lossy(raw)
@@ -193,12 +230,13 @@ pub fn decode_error(status: Option<u16>, raw: &[u8]) -> Failure {
     Failure::new(kind, message)
 }
 
-/// An Anthropic error document from a backend, with a context overflow the
-/// backend worded its own way reworded as the API words it. Only
-/// `error.message` changes; every other field, and the order of all of them,
-/// comes back as the backend sent it. `None` when `raw` is not an error
-/// document, or its message is not such an overflow, and is relayed as is.
-pub fn reword_error(raw: &[u8]) -> Option<Vec<u8>> {
+/// `raw`, an Anthropic error document a backend sent, with its message worded
+/// for `overflow` by [`overflow_message`]. Only `error.message` changes; every
+/// other field, and the order of all of them, comes back as the backend sent
+/// it. A message that already starts with either wording comes back as `raw`,
+/// so a second router in a chain relays what the first wrote. `None` when
+/// `raw` is not an error document with a string message.
+pub fn reword_error(raw: &[u8], overflow: Overflow) -> Option<Cow<'_, [u8]>> {
     let mut document: Value = serde_json::from_slice(raw).ok()?;
     let object = document.as_object_mut()?;
     if object.get("type").and_then(Value::as_str) != Some("error") {
@@ -209,11 +247,11 @@ pub fn reword_error(raw: &[u8]) -> Option<Vec<u8>> {
         .as_object_mut()?
         .get_mut("message")?;
     let text = message.as_str()?;
-    if text.starts_with(PROMPT_TOO_LONG) || !says_context_exceeded(text) {
-        return None;
+    if text.starts_with(PROMPT_TOO_LONG) || text.starts_with(MAX_TOKENS_OVERFLOW) {
+        return Some(Cow::Borrowed(raw));
     }
-    *message = Value::String(prompt_too_long(text));
-    serde_json::to_vec(&document).ok()
+    *message = Value::String(overflow_message(overflow, text));
+    serde_json::to_vec(&document).ok().map(Cow::Owned)
 }
 
 /// Characters of a body that is not an error document reported as the detail.

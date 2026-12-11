@@ -409,6 +409,9 @@ pub struct ModelConfig {
     /// Replaces the backend's `emulate` for requests this entry routes.
     #[serde(default)]
     pub emulate: Option<EmulateConfig>,
+    /// Tokens of context the model accepts, as the operator declares it.
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

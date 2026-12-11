@@ -11,7 +11,7 @@ mod stream;
 mod tests;
 
 pub use catalog::{catalog, models};
-pub use error::{failure, upstream_error};
+pub use error::{Refusal, Reply, ReplyBody, failure, refusal};
 pub use request::request;
 pub use response::{document_events, response};
 pub use stream::Translator;

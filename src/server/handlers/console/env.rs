@@ -11,10 +11,9 @@ use http::header::HOST;
 use http::{HeaderMap, StatusCode};
 use serde_json::json;
 
-use super::probe::max_context_tokens;
 use super::{error, live};
 use crate::anthropic::ErrorType;
-use crate::config::client_env::{self, EnvFormat};
+use crate::config::client_env::{self, ClientEnv, EnvFormat};
 use crate::server::{AppState, RequestId, Snapshot};
 
 pub async fn env(
@@ -35,8 +34,8 @@ pub async fn env(
             format!("{host}:{}", config.server.listen.port())
         });
     let base_url = format!("http://{host}");
-    let mut vars = match client_env::vars(config, &base_url) {
-        Ok(vars) => vars,
+    let env = match ClientEnv::gateway(config, &base_url) {
+        Ok(env) => env,
         Err(problem) => {
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -46,18 +45,14 @@ pub async fn env(
             );
         }
     };
-    let max_context = max_context_tokens(&app.probed(), &snapshot.registry);
-    if let Some(tokens) = max_context {
-        vars.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", tokens.to_string()));
-    }
     live(&json!({
         "base_url": base_url,
         "launcher": client_env::launcher(app.config_path().as_deref(), false),
         "viewer": viewer.to_string(),
-        "max_context_tokens": max_context,
-        "sh": client_env::render(&vars, EnvFormat::Sh, false),
-        "powershell": client_env::render(&vars, EnvFormat::Powershell, false),
-        "json": client_env::render(&vars, EnvFormat::Json, false),
+        "largest_context_window": client_env::largest_window(config),
+        "sh": env.render(EnvFormat::Sh, false),
+        "powershell": env.render(EnvFormat::Powershell, false),
+        "json": env.render(EnvFormat::Json, false),
     }))
 }
 

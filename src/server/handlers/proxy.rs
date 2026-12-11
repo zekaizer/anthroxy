@@ -30,7 +30,7 @@ use crate::server::relay::{Relay, RelayOutcome};
 use crate::server::{AppState, RequestId, RouterError, Snapshot};
 use crate::stats::StatsRecord;
 use crate::text::short;
-use crate::translate;
+use crate::translate::{self, ReplyBody};
 use crate::upstream::{
     Origin, SecretView, UpstreamError, UpstreamRequest, X_ROUTER_BACKEND, X_ROUTER_MODEL,
     X_ROUTER_UPSTREAM_MODEL, dropped_headers, header_value, is_event_stream, response_headers,
@@ -322,10 +322,9 @@ async fn handle(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
+    let mut answered = status;
     let body = if status.is_client_error() || status.is_server_error() {
-        // Error bodies are small and buffered: hints are read from them, and
-        // an `openai` one is rewritten as an Anthropic document, and an
-        // `anthropic` one's context overflow reworded (ADR-0020).
+        // Buffered whole, since hints are read from it and it may be reworded (ADR-0020, ADR-0025).
         let raw = read_all(upstream, &backend.name, recorder).await?;
         tracing::warn!(
             status = status.as_u16(),
@@ -336,6 +335,7 @@ async fn handle(
         // can grow a hint past that.
         let text = String::from_utf8_lossy(&raw[..raw.len().min(ERROR_BODY_BYTES)]);
         let set_paths = body_rules.set_fields.paths();
+        let refusal = translate::refusal(backend.kind, status, &raw, request_id.as_str());
         note(exchange, |e| {
             e.upstream_error(
                 &raw,
@@ -347,28 +347,29 @@ async fn handle(
                     set_fields: &set_paths,
                     status: status.as_u16(),
                     body: &text,
+                    overflow: refusal.failure.kind.overflow(),
                 }),
             )
         });
-        let (bytes, content_type) = match backend.kind {
-            BackendKind::Passthrough => (raw, content_type),
-            BackendKind::Anthropic => match anthropic::reword_error(&raw) {
-                Some(reworded) => (Bytes::from(reworded), content_type),
-                None => (raw, content_type),
-            },
-            BackendKind::OpenAi => {
-                let document = translate::upstream_error(status, &raw, request_id.as_str());
-                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                (
-                    Bytes::from(
-                        serde_json::to_vec(&document).expect("an error document serializes"),
-                    ),
-                    Some("application/json".to_owned()),
-                )
+        let (bytes, content_type) = match refusal.reply {
+            None => (raw, content_type),
+            Some(reply) => {
+                answered = reply.status;
+                if refusal.failure.kind.overflow().is_some() {
+                    headers.insert(&anthropic::SHOULD_RETRY, HeaderValue::from_static("false"));
+                }
+                match reply.body {
+                    ReplyBody::AsSent => (raw, content_type),
+                    ReplyBody::Reworded(body) => (Bytes::from(body), content_type),
+                    ReplyBody::Written(body) => {
+                        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                        (Bytes::from(body), Some("application/json".to_owned()))
+                    }
+                }
             }
         };
         if let Some(exchange) = exchange.take() {
-            exchange.finish_body(status.as_u16(), &bytes, content_type.as_deref());
+            exchange.finish_body(answered.as_u16(), &bytes, content_type.as_deref());
         }
         Body::from(bytes)
     } else {
@@ -432,7 +433,7 @@ async fn handle(
     };
 
     let mut response = Response::new(body);
-    *response.status_mut() = status;
+    *response.status_mut() = answered;
     *response.headers_mut() = headers;
     Ok(response)
 }

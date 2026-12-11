@@ -3,7 +3,9 @@
 
 use serde::Serialize;
 
+use crate::config::client_env::AUTO_COMPACT_FLOOR;
 use crate::config::{BackendKind, snippet};
+use crate::ir::Overflow;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hint {
@@ -24,6 +26,9 @@ pub struct UpstreamFailure<'a> {
     pub set_fields: &'a [String],
     pub status: u16,
     pub body: &'a str,
+    /// The context overflow the backend's error body reported, as its codec
+    /// read it; `None` for any other failure.
+    pub overflow: Option<Overflow>,
 }
 
 pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
@@ -34,10 +39,27 @@ pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
     if failure.kind == BackendKind::Anthropic {
         hints.extend(drop_fields_hint(failure));
     }
-    if let Some(window) = context_window(failure.body) {
-        hints.push(Hint {
-            summary: "the conversation outgrew the model's context window; Claude Code assumes 200k tokens for a model it does not know, so set CLAUDE_CODE_MAX_CONTEXT_TOKENS in its environment to the real window".to_owned(),
-            snippet: window.map(|tokens| format!("CLAUDE_CODE_MAX_CONTEXT_TOKENS={tokens}")),
+    if let Some(overflow) = failure.overflow {
+        let model = failure.upstream_model;
+        hints.push(match overflow.limit() {
+            Some(limit) if limit >= AUTO_COMPACT_FLOOR => Hint {
+                summary: format!(
+                    "the conversation outgrew the context window of `{model}`; declare it with `context_window` on the [[models]] entry that serves it, and Claude Code compacts before the backend refuses (`anthroxy env` and `anthroxy claude` pass it on)"
+                ),
+                snippet: Some(format!("context_window = {limit}")),
+            },
+            Some(limit) => Hint {
+                summary: format!(
+                    "the conversation outgrew the context window of `{model}`, {limit} tokens, which is below the {AUTO_COMPACT_FLOOR} tokens Claude Code takes for one model, so Claude Code compacts when the backend refuses"
+                ),
+                snippet: None,
+            },
+            None => Hint {
+                summary: format!(
+                    "the conversation outgrew the context window of `{model}`; if that window is {AUTO_COMPACT_FLOOR} tokens or more, declaring it with `context_window` on the [[models]] entry that serves it lets Claude Code compact before the backend refuses (`anthroxy env` and `anthroxy claude` pass it on)"
+                ),
+                snippet: None,
+            },
         });
     }
     let lower = failure.body.to_ascii_lowercase();
@@ -227,24 +249,6 @@ fn field_path(path: &str) -> Option<String> {
     valid.then(|| path.to_owned())
 }
 
-/// `Some(Some(tokens))` when the body names the window, `Some(None)` when it
-/// only says the window was exceeded.
-fn context_window(body: &str) -> Option<Option<u64>> {
-    let marker = "maximum context length is ";
-    if let Some(at) = body.find(marker) {
-        let digits: String = body[at + marker.len()..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        return Some(digits.parse().ok());
-    }
-    let lower = body.to_ascii_lowercase();
-    ["context size has been exceeded", "context_length_exceeded"]
-        .iter()
-        .any(|m| lower.contains(m))
-        .then_some(None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +262,7 @@ mod tests {
             set_fields: &[],
             status,
             body,
+            overflow: None,
         }
     }
 
@@ -353,17 +358,86 @@ drop_fields = ["metadata.user_id", "context_management", "metadata.trace"]"#]
     }
 
     #[test]
-    fn a_context_window_error_suggests_the_client_limit() {
-        let body = r#"{"object":"error","message":"This model's maximum context length is 32768 tokens. However, you requested 40961 tokens (40000 in the messages, 961 in the completion).","code":400}"#;
-        let hints = hints(&failure(400, body, &[]));
-        assert_eq!(hints.len(), 1, "{hints:?}");
-        assert!(hints[0].summary.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
-        assert_eq!(snippets(&hints), ["CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768"]);
+    fn a_context_overflow_hints_declaring_the_window_with_the_limit_it_named() {
+        let mut overflow = failure(400, "request (140000 tokens) exceeds", &[]);
+        for (named, limit) in [
+            (
+                Overflow::Prompt {
+                    tokens: 140000,
+                    limit: 131072,
+                },
+                131072,
+            ),
+            (
+                Overflow::Output {
+                    prompt: 120000,
+                    requested: 20000,
+                    limit: 131072,
+                },
+                131072,
+            ),
+            (
+                Overflow::Unmeasured {
+                    limit: Some(131072),
+                },
+                131072,
+            ),
+            (
+                Overflow::Unmeasured {
+                    limit: Some(100000),
+                },
+                100000,
+            ),
+        ] {
+            overflow.overflow = Some(named);
+            let hints = hints(&overflow);
+            assert_eq!(
+                hints,
+                [Hint {
+                    summary: "the conversation outgrew the context window of `Qwen/Qwen3.5-32B`; declare it with `context_window` on the [[models]] entry that serves it, and Claude Code compacts before the backend refuses (`anthroxy env` and `anthroxy claude` pass it on)".to_owned(),
+                    snippet: Some(format!("context_window = {limit}")),
+                }],
+                "{named:?}"
+            );
+        }
+    }
 
-        let lm_studio = r#"{"error":"Context size has been exceeded."}"#;
-        let hints = super::hints(&failure(400, lm_studio, &[]));
-        assert_eq!(hints.len(), 1, "{hints:?}");
-        assert_eq!(hints[0].snippet, None, "no number to suggest");
+    #[test]
+    fn a_window_below_what_claude_code_takes_per_model_is_not_suggested() {
+        let mut overflow = failure(400, "request (60016 tokens) exceeds", &[]);
+        overflow.overflow = Some(Overflow::Prompt {
+            tokens: 60016,
+            limit: 99999,
+        });
+        let hints = hints(&overflow);
+        assert_eq!(
+            hints,
+            [Hint {
+                summary: "the conversation outgrew the context window of `Qwen/Qwen3.5-32B`, 99999 tokens, which is below the 100000 tokens Claude Code takes for one model, so Claude Code compacts when the backend refuses".to_owned(),
+                snippet: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn an_overflow_without_a_limit_hints_without_a_snippet() {
+        let mut overflow = failure(400, r#"{"error":"Context size has been exceeded."}"#, &[]);
+        overflow.overflow = Some(Overflow::Unmeasured { limit: None });
+        let hints = hints(&overflow);
+        assert_eq!(
+            hints,
+            [Hint {
+                summary: "the conversation outgrew the context window of `Qwen/Qwen3.5-32B`; if that window is 100000 tokens or more, declaring it with `context_window` on the [[models]] entry that serves it lets Claude Code compact before the backend refuses (`anthroxy env` and `anthroxy claude` pass it on)".to_owned(),
+                snippet: None,
+            }],
+            "no number to suggest"
+        );
+
+        let unread = failure(400, "maximum context length is 8192", &[]);
+        assert!(
+            super::hints(&unread).is_empty(),
+            "the hint follows the codec's reading, not the body"
+        );
     }
 
     #[test]

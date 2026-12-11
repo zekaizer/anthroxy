@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::{error, live};
 use crate::anthropic::ErrorType;
-use crate::config::client_env;
+use crate::config::client_env::{self, ClientEnv};
 use crate::intercept::Runtime;
 use crate::intercept::ca::CERT_FILE;
 use crate::server::{AppState, RequestId, Snapshot};
@@ -29,11 +29,14 @@ pub async fn intercept(
         return live(&json!({"configured": false}));
     };
     let config = snapshot.config.intercept.as_ref();
-    let env: Map<String, Value> = client_env::intercept_vars(&snapshot.config)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), Value::String(value)))
-        .collect();
+    let env: Map<String, Value> = ClientEnv::intercept(&snapshot.config)
+        .map(|env| {
+            env.vars()
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), Value::String(value.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
     live(&json!({
         "configured": true,
         "listen": runtime.listen.to_string(),

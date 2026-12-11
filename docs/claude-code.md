@@ -5,10 +5,13 @@ on the router are settled inside Claude Code, from the model name and
 `ANTHROPIC_BASE_URL` alone, before a request exists. This page records those
 decisions, so that a surprise here is not chased through `src/`.
 
-Everything below was read out of the Claude Code 2.1.278 bundle, except where a
-claim says it was measured, and on which version. Claude Code changes often —
-treat a detail that no longer matches as out of date, not as a bug in the
-router.
+Unless a claim says otherwise, it was read out of the Claude Code 2.1.278
+bundle, and a measured claim names the version it was measured on. Builds from
+2.1.339 on embed bytecode only, so the newer claims were measured on 2.1.341
+against a scripted mock backend, read from the 2.1.332 source, or taken from
+Claude Code's official documentation and changelog, and each says which. Claude
+Code changes often. Treat a detail that no longer matches as out of date, not as
+a bug in the router.
 
 ## Discovery: which models reach the `/model` picker
 
@@ -49,61 +52,88 @@ as well as served, a model needs an `id` or `aliases` entry carrying `claude` or
 
 ## The context window: what the gauge believes
 
-For a model it does not recognise, Claude Code assumes 200k and says so
-("default for an unrecognized model" in `/context`). A larger window served in
-`GET /v1/models` does not change it; the field never left discovery. Claude Code
-has no per-model window setting anywhere else either: a `modelPicker` row takes
-only `model`, `label`, `description` and `behavesAs`, and `behavesAs` or
-`modelOverrides` makes an id borrow a known Claude model's window and
-capabilities wholesale.
+Claude Code sizes `/context`, the status line's percentage and its automatic
+compaction by one window per model. An id it recognises gets that model's window
+on the Anthropic API (official model configuration page). Any other id gets 200k
+before 2.1.323 and 1M from 2.1.323 on (changelog, and measured on 2.1.341).
 
-`CLAUDE_CODE_MAX_CONTEXT_TOKENS` overrides the assumed window, and whether it
-applies depends on the id. An id that starts with `claude-`, in any casing, and
-carries no suffix Claude Code strips (such as `@YYYYMMDD`) is treated like a
-Claude model name: the variable applies to it only together with
-`DISABLE_COMPACT`, which turns off all compaction. Measured on Claude Code
-2.1.311 with the variable at 32768, reading `modelUsage.<id>.contextWindow` from
-`claude -p --output-format json`:
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS` replaces the assumed window for every id Claude
+Code does not recognise. From 2.1.325 on, the variable covers an id starting
+with `claude-` too (changelog), so this page's earlier advice to keep such ids
+for Claude models no longer holds. Measured on 2.1.341 with the variable at
+32768, reading the `contextWindow` that `claude -p` reports:
 
 | Model id | Window |
 | --- | --- |
-| `claude-local` | 200000 (variable ignored) |
-| `claude-local` with `DISABLE_COMPACT=1` | 32768 |
-| `local-claude`, `anthropic-local`, `qwen3-coder` | 32768 |
-| `claude-local[1m]` | 1000000 |
+| `claude-local`, `anthropic-local`, `qwen3-coder` | 32768 |
+| `claude-local[1m]` | 1000000 (`[1m]` claims exactly 1M) |
+| `claude-sonnet-4-6` | 200000 (recognised, so the variable is ignored) |
 
-So a model that is not Claude should not get an id starting with `claude-`;
-`local-claude` passes the picker filter just as well. An earlier measurement on
-2.1.278 agrees: with the variable at 500000, an unknown model's gauge read 500k
-while `claude-opus-5` and `claude-sonnet-4-6` stayed at 200k.
+Claude Code reads a per-model window only from
+`modelSettings.<model id>.autoCompactWindow`, in any settings source,
+`claude --settings` included, from 2.1.288 on, and caps it at the assumed window
+(official settings reference). A value below 100000 is ignored (measured on
+2.1.341). The router writes an entry for the id and each alias of every model
+whose `context_window` on `[[models]]` is at least 100000
+([Configuration](configuration.md#models)). `anthroxy env` prints that
+`modelSettings` fragment, `anthroxy claude` passes it as `--settings`, and both
+set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the largest declared window so that no
+entry is capped below its own. The window `anthroxy claude` passes replaces one
+the user's own settings give the same id, such as the value `/autocompact`
+saves, and other keys under that id stay (measured on 2.1.341). A session
+started another way needs the fragment in its own settings to give each model
+its own window. With the variables alone, once a declared window reaches
+100000, it compacts every unrecognised id at the largest declared window.
 
-Appending `[1m]` to a model name claims exactly 1M instead, which is right only
-for a model that truly has one.
+Measured on 2.1.341 with an entry of 256000 for an unrecognised id, `/context`
+read `48.8k / 256k (19%)` instead of `48.8k / 1m (5%)`, and the status line's
+`used_percentage` read 20 instead of 5. Compaction ran at about 223000, the
+window less 13000 and less the smaller of the model's maximum output and 20000
+(2.1.332 source), with no request refused. `used_percentage` follows the
+auto-compact window from 2.1.336 on (official status line page), and
+`context_window_size` stays the assumed window. A model with no entry, because
+it declares nothing or less than 100000, is shown against the largest declared
+window (measured through `anthroxy claude` with 32768 beside 120000).
 
-A gauge above the model's real window ends in the backend refusing the
-request, and Claude Code compacts the conversation when that 400 says
-`prompt is too long`. The Anthropic API says so itself; the router words that
-way an `openai` backend's overflow and an `anthropic` one's worded otherwise,
-such as vLLM's ([translation](translation.md#errors)).
+`CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1` (2.1.223 and later,
+official environment variables page) stops proactive compaction only for an
+unrecognised id with no entry. Such a model compacts only after its backend
+refuses the conversation. Measured on 2.1.341, the variable let requests reach
+263,922 tokens under `CLAUDE_CODE_MAX_CONTEXT_TOKENS=256000`, did not stop
+compaction for an id with an entry, and changed neither the display nor the
+compaction after a refusal. Without it, under the same assumed window, Claude
+Code compacted at about 223000 with no request refused. `anthroxy env` and
+`anthroxy claude` set the variable only while no model declares a window of at
+least 100000. Under an assumed window of 64000 and no variable, Claude Code
+compacted every round or two and ended the turn as thrashing (measured).
 
-`CLAUDE_CODE_MAX_CONTEXT_TOKENS` is one value for every id it applies to, so a
-session mixing a 32k local model with a 500k hosted one would have to pick the
-32k. `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1` (Claude Code
-2.1.223 and later) is the way each backend gets its own limit: for an id Claude
-Code does not recognise it skips proactive compaction and compacts only after
-the backend rejects the conversation with a too-long error it recognises, and
-the router's wording above makes every backend's overflow such an error. The
-cost is one rejected request before each such compaction. Measured on Claude
-Code 2.1.311 with the variable set, against an `anthropic` backend refusing
-with vLLM's wording any request over a fixed size, compaction requests
-included: after the refusal Claude Code sent a compaction request; when that
-was refused too, it sent it again with about half the input, and the turn then
-succeeded. Through a router from before this wording, the same refusal was
-retried unchanged and the turn failed. The variable does not change the window
-Claude Code assumes, measured on the same version: `local-claude` stayed at
-200000 with it, so `/context` and a status line's percentage are still of 200k
-unless `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is set as well. `anthroxy env` sets the
-variable: it changes nothing for an id Claude Code recognises.
+A too-long refusal makes Claude Code compact. On HTTP 400 or 413 with
+`prompt is too long`, it sends a summary request to the same model, with the
+same `system`, `tools` and `max_tokens` and without the newest round, then
+continues the turn by itself (measured on 2.1.341). A conversation far over the
+limit can end the turn with `Prompt is too long`, and the next turn compacts
+again and goes on (measured). Claude Code answers
+``input length and `max_tokens` exceed context limit: A + B > C`` by resending
+with `max_tokens` at `C - A - 1000` instead, and compacts only when less than
+3000 would remain (2.1.332 source, measured). Three things slow the recovery,
+measured on 2.1.341:
+
+- A 5xx status. A refusal on HTTP 500 was resent 11 times over 171 s before
+  Claude Code compacted, unless it carried `x-should-retry: false`.
+- `x-should-retry: true`. A 400 carrying it was resent 8 times in about 75 s,
+  without compacting in that time.
+- No numbers. `prompt is too long: N tokens > M maximum` sizes the first summary
+  request to M. Without numbers Claude Code drops one round per step and sends
+  each refused step twice. A 110k conversation over a 40k limit took 12 refused
+  summary requests that way, and none with numbers.
+
+The router answers an overflow it recognises with HTTP 400 and
+`x-should-retry: false`, unless an event stream has already begun. When the
+backend's words give the numbers, the message is one of the two sized wordings
+above, with the backend's sentence in parentheses
+([Translation](translation.md#errors)). Measured end to end on 2.1.341, a
+vLLM-style refusal on HTTP 500 left no gap over 0.1 s between Claude Code's
+requests.
 
 ## MCP tools: sent up front, or loaded on demand
 

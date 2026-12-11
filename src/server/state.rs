@@ -2,7 +2,7 @@
 //! [`Snapshot`]; a reload builds a new snapshot and swaps the pointer, so
 //! in-flight requests keep the configuration they started with.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -12,7 +12,6 @@ use serde::Serialize;
 use super::{ClientToken, ServerBuildError};
 use crate::activity::Activity;
 use crate::config::Config;
-use crate::ir::Model;
 use crate::observability::BodyLog;
 use crate::routing::{LiveCatalog, Registry};
 use crate::stats::StatsLog;
@@ -196,8 +195,6 @@ pub struct AppState {
     reloads: Arc<Mutex<VecDeque<ReloadEvent>>>,
     /// Exchanges in flight and recently finished; survives reloads.
     pub activity: Arc<Activity>,
-    /// Model lists from the console's last probe, by backend name.
-    probed: Arc<Mutex<HashMap<String, Vec<Model>>>>,
     /// Set once by a stop whose grace period ran out.
     cut: tokio::sync::watch::Sender<bool>,
     /// Held across a reload's load and apply, so two reloads (a SIGHUP and
@@ -230,7 +227,6 @@ impl AppState {
             source: Arc::new(RwLock::new(None)),
             reloads: Arc::new(Mutex::new(VecDeque::from([startup]))),
             activity: Activity::new(),
-            probed: Arc::new(Mutex::new(HashMap::new())),
             cut: tokio::sync::watch::Sender::new(false),
             reloading: Arc::new(Mutex::new(())),
             restart: tokio::sync::watch::Sender::new(false),
@@ -394,21 +390,6 @@ impl AppState {
     /// The address this process listens on.
     pub fn listen(&self) -> SocketAddr {
         self.installed.listen
-    }
-
-    /// Model lists from the console's last probe, by backend name.
-    pub fn probed(&self) -> HashMap<String, Vec<Model>> {
-        self.probed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    pub fn set_probed(&self, listed: HashMap<String, Vec<Model>>) {
-        *self
-            .probed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = listed;
     }
 
     /// The configuration in force right now. Cheap: one pointer clone.

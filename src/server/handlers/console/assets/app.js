@@ -2333,7 +2333,7 @@ function tools(view) {
   const smokeBox = h("div");
   view.append(
     h("div", { class: "grid-2" }, smokePanel(smokeBox), envPanel(envBox)),
-    probePanel(probeBox, () => guarded(envBox, () => loadEnv(envBox))));
+    probePanel(probeBox));
   guarded(envBox, () => loadEnv(envBox));
   if (state.lastProbe) replace(probeBox, probeContent(state.lastProbe));
   if (state.lastSmoke) replace(smokeBox, smokeContent(state.lastSmoke));
@@ -2416,12 +2416,12 @@ async function loadEnv(box) {
     h("p", { class: "note" }, "Or, on the router's machine, start Claude Code with them once the router answers; whatever follows goes to claude:"),
     snippet(env.launcher),
     h("p", { class: "note" }, `Base URL ${env.base_url}; this browser is ${env.viewer}. `,
-      env.max_context_tokens
-        ? ["CLAUDE_CODE_MAX_CONTEXT_TOKENS is the smallest context window the last probe found among configured models."]
-        : "Run a probe to add CLAUDE_CODE_MAX_CONTEXT_TOKENS when backends report context windows."));
+      env.largest_context_window
+        ? [h("code", null, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"), " is the largest ", h("code", null, "context_window"), " declared on [[models]]."]
+        : ["Declare ", h("code", null, "context_window"), " on a [[models]] entry to add ", h("code", null, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"), " and the ", h("code", null, "modelSettings"), " fragment; the probe lists the windows backends report."]));
 }
 
-function probePanel(box, afterProbe) {
+function probePanel(box) {
   const run = h("button", { type: "button", class: "primary" }, "Probe backends");
   run.addEventListener("click", async () => {
     run.disabled = true;
@@ -2429,7 +2429,6 @@ function probePanel(box, afterProbe) {
     try {
       state.lastProbe = await api("/api/probe", { method: "POST" });
       replace(box, probeContent(state.lastProbe));
-      afterProbe();
     } catch (error) {
       if (!(error instanceof SignedOut)) replace(box, banner(error.message));
     } finally {
@@ -2444,8 +2443,7 @@ function probePanel(box, afterProbe) {
 
 function probeContent(probe) {
   return [
-    h("p", { class: "note" }, `Probed ${fmt.time(probe.at)}. `,
-      probe.max_context_tokens ? `Smallest context window among configured models: ${fmt.int(probe.max_context_tokens)} tokens.` : "No configured model reported a context window."),
+    h("p", { class: "note" }, `Probed ${fmt.time(probe.at)}.`),
     probe.backends.map((backend) => {
       const models = backend.models;
       let modelLine;

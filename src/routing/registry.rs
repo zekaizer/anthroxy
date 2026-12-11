@@ -16,6 +16,9 @@ pub struct Route {
     pub aliases: Vec<String>,
     /// How requests this route makes are written.
     pub dialect: Arc<Dialect>,
+    /// Tokens of context the model accepts: `[[models]].context_window` for a
+    /// configured route, the window the backend listed for a live one.
+    pub context_window: Option<u64>,
 }
 
 impl Route {
@@ -78,6 +81,7 @@ impl Registry {
                     Some(m),
                     &config.presets,
                 )),
+                context_window: m.context_window,
             })
             .collect();
         let mut by_name = HashMap::new();

@@ -105,6 +105,38 @@ upstream_model = "other-v2"
 }
 
 #[tokio::test]
+async fn a_reload_changes_the_windows_the_list_and_the_environment_report() {
+    let upstream = MockUpstream::start(echo).await;
+    let config =
+        |window: u64| config_with_backend(&upstream.url(), &format!("context_window = {window}\n"));
+    let router = TestRouter::start(&config(262144)).await;
+    let report = |router: &TestRouter| {
+        let list = router.get("/v1/models");
+        let env = router.get("/api/env");
+        async move {
+            let list: serde_json::Value = list.send().await.unwrap().json().await.unwrap();
+            let env: serde_json::Value = env.send().await.unwrap().json().await.unwrap();
+            let json: serde_json::Value =
+                serde_json::from_str(env["json"].as_str().unwrap()).unwrap();
+            (
+                list["data"][1]["context_window"].clone(),
+                json["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"].clone(),
+                json["modelSettings"]["smart"]["autoCompactWindow"].clone(),
+            )
+        }
+    };
+    assert_eq!(
+        report(&router).await,
+        (json!(262144), json!("262144"), json!(262144))
+    );
+    router.reload.apply(&parse(&config(131072))).unwrap();
+    assert_eq!(
+        report(&router).await,
+        (json!(131072), json!("131072"), json!(131072))
+    );
+}
+
+#[tokio::test]
 async fn failed_reload_keeps_the_previous_configuration() {
     let upstream = MockUpstream::start(echo).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;

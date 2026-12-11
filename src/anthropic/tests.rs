@@ -1,6 +1,7 @@
 use super::*;
 use crate::anthropic::summary::{NOTICES, WAKING};
 use crate::body_field::BodyField;
+use crate::ir::{Failure, FailureKind, Overflow};
 use http::StatusCode;
 use serde_json::{Value, json};
 
@@ -29,21 +30,104 @@ fn error_response_serializes_to_anthropic_shape() {
     );
 }
 
+/// The message `encode_error` writes for an overflow with `words`.
+fn overflow_message(overflow: Overflow, words: &str) -> String {
+    let failure = Failure::new(FailureKind::ContextExceeded(overflow), words);
+    let document = encode_error(&failure);
+    assert_eq!(document.error.kind, ErrorType::InvalidRequestError);
+    document.error.message
+}
+
 #[test]
-fn a_context_overflow_is_reported_as_prompt_is_too_long() {
-    let failure = crate::ir::Failure::new(
-        crate::ir::FailureKind::ContextExceeded,
-        "request (60016 tokens) exceeds the available context size (8192 tokens)",
-    );
+fn an_overflow_over_the_prompt_is_worded_with_both_sizes_then_the_backends_words() {
     assert_eq!(
-        serde_json::to_value(encode_error(&failure)).unwrap(),
-        json!({
-            "type": "error",
-            "error": {
-                "type": "invalid_request_error",
-                "message": "prompt is too long: request (60016 tokens) exceeds the available context size (8192 tokens)"
-            }
-        })
+        overflow_message(
+            Overflow::Prompt {
+                tokens: 60016,
+                limit: 8192
+            },
+            "request (60016 tokens) exceeds the available context size (8192 tokens)"
+        ),
+        "prompt is too long: 60016 tokens > 8192 maximum (request (60016 tokens) exceeds the available context size (8192 tokens))"
+    );
+}
+
+#[test]
+fn an_overflow_over_the_output_is_worded_as_a_max_tokens_overflow() {
+    assert_eq!(
+        overflow_message(
+            Overflow::Output {
+                prompt: 30000,
+                requested: 4000,
+                limit: 32768
+            },
+            "(30000 in the messages, 4000 in the completion)"
+        ),
+        "input length and `max_tokens` exceed context limit: 30000 + 4000 > 32768 ((30000 in the messages, 4000 in the completion))"
+    );
+}
+
+#[test]
+fn an_overflow_without_sizes_keeps_the_prompt_is_too_long_start() {
+    for limit in [None, Some(8192)] {
+        assert_eq!(
+            overflow_message(
+                Overflow::Unmeasured { limit },
+                "The context size has been exceeded."
+            ),
+            "prompt is too long: The context size has been exceeded."
+        );
+    }
+}
+
+#[test]
+fn the_sized_wording_reads_back_with_claude_codes_patterns() {
+    // Claude Code 2.1.332's pattern for the numbers after `prompt is too long`.
+    // 2.1.341 narrows `[^0-9]` to `[^0-9p]` and adds a lookahead branch for a
+    // repeated phrase that regex-lite cannot express; no `p` stands between the
+    // phrase and the first number here, so both read what this one reads.
+    let prompt_332 =
+        regex_lite::Regex::new(r"(?i)prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)")
+            .unwrap();
+    let prompt_341 =
+        regex_lite::Regex::new(r"prompt is too long[^0-9p]*(\d+)\s*tokens?\s*>\s*(\d+)").unwrap();
+    let output = regex_lite::Regex::new(
+        r"input length and `max_tokens` exceed context limit: (\d+) \+ (\d+) > (\d+)",
+    )
+    .unwrap();
+    let numbers = |regex: &regex_lite::Regex, message: &str| -> Vec<String> {
+        let captures = regex.captures(message).expect(message);
+        captures
+            .iter()
+            .skip(1)
+            .map(|group| group.unwrap().as_str().to_owned())
+            .collect()
+    };
+
+    let words = "This model's maximum context length is 32768 tokens. However, you requested 40961 tokens (40000 in the messages, 961 in the completion).";
+    let prompt = overflow_message(
+        Overflow::Prompt {
+            tokens: 40000,
+            limit: 32768,
+        },
+        words,
+    );
+    assert_eq!(numbers(&prompt_332, &prompt), ["40000", "32768"]);
+    assert_eq!(numbers(&prompt_341, &prompt), ["40000", "32768"]);
+
+    let words = "'max_tokens' or 'max_completion_tokens' is too large: 2000. This model's maximum context length is 8192 tokens and your request has 7000 input tokens (2000 > 8192 - 7000).";
+    let max_tokens = overflow_message(
+        Overflow::Output {
+            prompt: 7000,
+            requested: 2000,
+            limit: 8192,
+        },
+        words,
+    );
+    assert_eq!(numbers(&output, &max_tokens), ["7000", "2000", "8192"]);
+    assert!(
+        !prompt_332.is_match(&max_tokens),
+        "an output overflow is not read as a prompt overflow: {max_tokens}"
     );
 }
 
@@ -52,29 +136,40 @@ fn a_context_overflow_is_reported_as_prompt_is_too_long() {
 const VLLM_OVERFLOW: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens. However, your prompt contains 9000 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt."}}"#;
 
 #[test]
-fn a_backends_own_overflow_wording_is_reworded_as_prompt_is_too_long() {
-    let reworded = reword_error(VLLM_OVERFLOW.as_bytes()).expect("reworded");
+fn reword_error_changes_only_the_message_and_words_it_with_the_sizes() {
+    let prompt = Overflow::Prompt {
+        tokens: 9000,
+        limit: 8192,
+    };
+    let reworded = reword_error(VLLM_OVERFLOW.as_bytes(), prompt).expect("reworded");
     let mut expected: Value = serde_json::from_str(VLLM_OVERFLOW).unwrap();
     let message = expected["error"]["message"].as_str().unwrap().to_owned();
-    expected["error"]["message"] = Value::String(format!("prompt is too long: {message}"));
+    expected["error"]["message"] = Value::String(format!(
+        "prompt is too long: 9000 tokens > 8192 maximum ({message})"
+    ));
     assert_eq!(
-        String::from_utf8(reworded).unwrap(),
+        std::str::from_utf8(&reworded).unwrap(),
         serde_json::to_string(&expected).unwrap()
     );
 
-    let with_more = r#"{"type":"error","error":{"param":"messages","type":"BadRequestError","message":"maximum context length is 8192"},"request_id":"req_up"}"#;
-    let reworded: Value =
-        serde_json::from_slice(&reword_error(with_more.as_bytes()).unwrap()).unwrap();
+    let with_more = r#"{"type":"error","error":{"param":"messages","type":"BadRequestError","message":"too big"},"request_id":"req_up"}"#;
+    let output = Overflow::Output {
+        prompt: 7000,
+        requested: 2000,
+        limit: 8192,
+    };
+    let reworded = reword_error(with_more.as_bytes(), output).unwrap();
     assert_eq!(
-        serde_json::to_string(&reworded).unwrap(),
-        r#"{"type":"error","error":{"param":"messages","type":"BadRequestError","message":"prompt is too long: maximum context length is 8192"},"request_id":"req_up"}"#
+        std::str::from_utf8(&reworded).unwrap(),
+        r#"{"type":"error","error":{"param":"messages","type":"BadRequestError","message":"input length and `max_tokens` exceed context limit: 7000 + 2000 > 8192 (too big)"},"request_id":"req_up"}"#,
+        "unknown fields and the order of all of them are kept"
     );
 }
 
 #[test]
 fn litellms_overflow_is_reworded_as_prompt_is_too_long() {
     let litellm = r#"{"type":"error","error":{"type":"invalid_request_error","message":"litellm.ContextWindowExceededError: litellm.BadRequestError: HostedVLLMException - input too big"}}"#;
-    let message = reword_error(litellm.as_bytes())
+    let message = reword_error(litellm.as_bytes(), Overflow::Unmeasured { limit: None })
         .map(|raw| serde_json::from_slice::<Value>(&raw).unwrap()["error"]["message"].clone());
     assert_eq!(
         message,
@@ -85,16 +180,66 @@ fn litellms_overflow_is_reworded_as_prompt_is_too_long() {
 }
 
 #[test]
-fn other_error_documents_and_bodies_are_not_reworded() {
+fn a_reworded_overflow_is_not_reworded_again() {
+    let prompt = Overflow::Prompt {
+        tokens: 9000,
+        limit: 8192,
+    };
     for raw in [
-        r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 9000 tokens > 8192 maximum (This model's maximum context length is 8192 tokens.)"}}"#,
         r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: This model's maximum context length is 8192 tokens."}}"#,
-        r#"{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value(s) `effort` for the `output_config` parameter"}}"#,
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 7000 + 2000 > 8192 (This model's maximum context length is 8192 tokens.)"}}"#,
+    ] {
+        assert_eq!(
+            reword_error(raw.as_bytes(), prompt),
+            Some(std::borrow::Cow::Borrowed(raw.as_bytes())),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn a_body_that_is_not_an_error_document_is_not_reworded() {
+    for raw in [
         r#"{"type":"message","error":{"type":"invalid_request_error","message":"maximum context length is 8192"}}"#,
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":8192}}"#,
         r#"{"object":"error","message":"This model's maximum context length is 8192 tokens.","type":"BadRequestError"}"#,
         "maximum context length is 8192",
     ] {
-        assert_eq!(reword_error(raw.as_bytes()), None, "{raw}");
+        assert_eq!(
+            reword_error(raw.as_bytes(), Overflow::Unmeasured { limit: Some(8192) }),
+            None,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn an_overflow_is_answered_400_whatever_status_it_came_with() {
+    let overflow = Failure::new(
+        FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None }),
+        "too big",
+    );
+    for status in [200, 400, 413, 422, 500, 503] {
+        let upstream = StatusCode::from_u16(status).unwrap();
+        assert_eq!(
+            answer_status(&overflow, upstream),
+            StatusCode::BAD_REQUEST,
+            "{status}"
+        );
+    }
+    for (kind, status) in [
+        (FailureKind::Authentication, 401),
+        (FailureKind::RateLimit, 429),
+        (FailureKind::Authentication, 500),
+        (FailureKind::Upstream, 503),
+    ] {
+        let upstream = StatusCode::from_u16(status).unwrap();
+        assert_eq!(
+            answer_status(&Failure::new(kind, "no"), upstream),
+            upstream,
+            "{kind:?} keeps {status}"
+        );
     }
 }
 
@@ -102,17 +247,20 @@ fn other_error_documents_and_bodies_are_not_reworded() {
 fn a_context_overflow_is_decoded_from_its_wording_and_not_from_the_apis_own() {
     assert_eq!(
         decode_error(Some(400), VLLM_OVERFLOW.as_bytes()).kind,
-        crate::ir::FailureKind::ContextExceeded
+        FailureKind::ContextExceeded(Overflow::Prompt {
+            tokens: 9000,
+            limit: 8192
+        })
     );
     let named = r#"{"type":"error","error":{"type":"ContextLengthExceeded","message":"x"}}"#;
     assert_eq!(
         decode_error(None, named.as_bytes()).kind,
-        crate::ir::FailureKind::ContextExceeded
+        FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None })
     );
     let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#;
     assert_eq!(
         decode_error(Some(400), anthropic.as_bytes()).kind,
-        crate::ir::FailureKind::InvalidRequest
+        FailureKind::InvalidRequest
     );
 }
 
@@ -158,10 +306,17 @@ fn encode_model_writes_claude_code_catalog_fields() {
 
 #[test]
 fn model_list_fills_first_and_last() {
-    let list = ModelList::all(vec![
-        ModelObject::new("a", "A", "2026-01-01T00:00:00Z"),
-        ModelObject::new("b", "B", "2026-01-01T00:00:00Z"),
-    ]);
+    let row = |id: &str, display_name: &str| {
+        encode_model(&crate::ir::Model {
+            id: id.into(),
+            display_name: display_name.into(),
+            created_at: None,
+            context_window: None,
+            max_output_tokens: None,
+            effort: None,
+        })
+    };
+    let list = ModelList::all(vec![row("a", "A"), row("b", "B")]);
     assert_eq!(list.first_id.as_deref(), Some("a"));
     assert_eq!(list.last_id.as_deref(), Some("b"));
     assert!(!list.has_more);

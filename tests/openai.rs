@@ -648,26 +648,31 @@ const LM_STUDIO_OVERFLOW: &str = r#"{"error":"Engine protocol predict request re
 /// The same answer inside an event stream that began with HTTP 200.
 const LM_STUDIO_STREAMED_OVERFLOW: &str = r#"{"error":{"message":"Engine protocol predict request returned 400: {\"error\":{\"code\":400,\"message\":\"request (60016 tokens) exceeds the available context size (8192 tokens), try increasing it\",\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":60016,\"n_ctx\":8192}}"},"message":"Engine protocol predict request returned 400: {\"error\":{\"code\":400,\"message\":\"request (60016 tokens) exceeds the available context size (8192 tokens), try increasing it\",\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":60016,\"n_ctx\":8192}}"}"#;
 
-/// What Claude Code compacts the conversation on: the backend's own words
-/// after `prompt is too long: `.
+/// What Claude Code compacts the conversation on for LM Studio's refusal: the
+/// sizes its words give, then the words.
 fn compaction_message() -> String {
     let detail = serde_json::from_str::<Value>(LM_STUDIO_OVERFLOW).unwrap()["error"]
         .as_str()
         .unwrap()
         .to_owned();
-    format!("prompt is too long: {detail}")
+    format!("prompt is too long: 60016 tokens > 8192 maximum ({detail})")
+}
+
+/// A backend answering every request with `status` and the JSON `body`.
+async fn refusing(status: u16, body: &'static str) -> MockUpstream {
+    MockUpstream::start(move |_| {
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    })
+    .await
 }
 
 #[tokio::test]
-async fn a_context_overflow_reaches_the_client_as_prompt_is_too_long() {
-    let upstream = MockUpstream::start(|_| {
-        Response::builder()
-            .status(400)
-            .header("content-type", "application/json")
-            .body(Body::from(LM_STUDIO_OVERFLOW))
-            .unwrap()
-    })
-    .await;
+async fn a_context_overflow_reaches_the_client_with_its_sizes() {
+    let upstream = refusing(400, LM_STUDIO_OVERFLOW).await;
     let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
     let res = router
         .post("/v1/messages", &claude_code_request(false))
@@ -681,7 +686,145 @@ async fn a_context_overflow_reaches_the_client_as_prompt_is_too_long() {
 }
 
 #[tokio::test]
-async fn a_streamed_context_overflow_is_a_prompt_is_too_long_event() {
+async fn an_overflow_of_prompt_plus_output_is_worded_as_a_max_tokens_overflow() {
+    const VLLM: &str = r#"{"object":"error","message":"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (7000 in the messages, 2000 in the completion). Please reduce the length of the messages or completion.","type":"BadRequestError","param":null,"code":400}"#;
+    let upstream = refusing(400, VLLM).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(
+        body["error"]["message"],
+        "input length and `max_tokens` exceed context limit: 7000 + 2000 > 8192 (This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (7000 in the messages, 2000 in the completion). Please reduce the length of the messages or completion.)"
+    );
+}
+
+#[tokio::test]
+async fn an_overflow_without_sizes_keeps_the_backends_words_after_the_prefix() {
+    let upstream = refusing(400, r#"{"error":"The context size has been exceeded."}"#).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(
+        body["error"]["message"],
+        "prompt is too long: The context size has been exceeded."
+    );
+}
+
+#[tokio::test]
+async fn an_openai_backends_overflow_is_a_400_whatever_status_it_came_with() {
+    for status in [400, 500, 503] {
+        let upstream = refusing(status, LM_STUDIO_OVERFLOW).await;
+        let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+        let res = router
+            .post("/v1/messages", &claude_code_request(false))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 400, "{status}");
+        assert_eq!(res.headers()["x-anthroxy-backend"], "mock");
+        assert_eq!(res.headers()["content-type"], "application/json");
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+        assert_eq!(body["error"]["message"], compaction_message());
+    }
+}
+
+#[tokio::test]
+async fn an_openai_backends_overflow_tells_the_client_not_to_retry() {
+    let upstream = MockUpstream::start(|_| {
+        Response::builder()
+            .status(500)
+            .header("content-type", "application/json")
+            .header("x-should-retry", "true")
+            .header("x-trace", "t-1")
+            .body(Body::from(LM_STUDIO_OVERFLOW))
+            .unwrap()
+    })
+    .await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(res.headers().get_all("x-should-retry").iter().count(), 1);
+    assert_eq!(res.headers()["x-should-retry"], "false");
+    assert_eq!(res.headers()["x-trace"], "t-1");
+}
+
+#[tokio::test]
+async fn a_context_overflow_document_answered_200_is_a_400() {
+    let upstream = refusing(200, LM_STUDIO_OVERFLOW).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(res.headers()["x-anthroxy-backend"], "mock");
+    assert_eq!(res.headers()["x-should-retry"], "false");
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(body["error"]["message"], compaction_message());
+
+    let upstream = refusing(200, r#"{"error":{"message":"boom"}}"#).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502, "any other error document stays a 502");
+    assert!(res.headers().get("x-should-retry").is_none());
+}
+
+#[tokio::test]
+async fn a_context_overflow_document_answered_200_to_a_streaming_request_is_a_400() {
+    let upstream = refusing(200, LM_STUDIO_OVERFLOW).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(true))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(res.headers()["x-should-retry"], "false");
+    assert_eq!(res.headers()["content-type"], "application/json");
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(body["error"]["message"], compaction_message());
+
+    let upstream = refusing(200, r#"{"error":{"message":"boom"}}"#).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(true))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200, "any other error document is replayed");
+    let text = res.text().await.unwrap();
+    let all = events(&text);
+    assert_eq!(all.len(), 1, "{text}");
+    assert_eq!(all[0].0, "error");
+    assert_eq!(all[0].1["error"]["message"], "boom");
+}
+
+#[tokio::test]
+async fn a_streamed_context_overflow_is_a_sized_error_event_on_a_200() {
     let upstream = MockUpstream::start(|_| {
         sse_response(
             vec![format!(
@@ -704,7 +847,11 @@ async fn a_streamed_context_overflow_is_a_prompt_is_too_long_event() {
     let (event, data) = &all[0];
     assert_eq!(event, "error");
     assert_eq!(data["error"]["type"], "invalid_request_error");
-    assert_eq!(data["error"]["message"], compaction_message());
+    assert_eq!(
+        data["error"]["message"],
+        compaction_message(),
+        "the event carries what the document form does"
+    );
 }
 
 #[tokio::test]

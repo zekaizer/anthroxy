@@ -214,6 +214,53 @@ async fn status_reports_the_running_configuration_without_its_secrets() {
 }
 
 #[tokio::test]
+async fn an_overflow_hints_declaring_the_window_with_the_limit_it_named() {
+    for (limit, hint) in [
+        (
+            131072,
+            json!({
+                "summary": "the conversation outgrew the context window of `mock-fast-v1`; declare it with `context_window` on the [[models]] entry that serves it, and Claude Code compacts before the backend refuses (`anthroxy env` and `anthroxy claude` pass it on)",
+                "snippet": "context_window = 131072"
+            }),
+        ),
+        (
+            8192,
+            json!({
+                "summary": "the conversation outgrew the context window of `mock-fast-v1`, 8192 tokens, which is below the 100000 tokens Claude Code takes for one model, so Claude Code compacts when the backend refuses",
+                "snippet": null
+            }),
+        ),
+    ] {
+        let upstream = MockUpstream::start(move |_| {
+            json_response(
+                500,
+                json!({"type": "error", "error": {"type": "invalid_request_error", "message": format!("This model's maximum context length is {limit} tokens. However, your prompt contains 140000 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt.")}}),
+            )
+        })
+        .await;
+        let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+        let res = router
+            .post("/v1/messages", &messages_body("fast"))
+            .send()
+            .await
+            .unwrap();
+        let id = res.headers()["x-request-id"].to_str().unwrap().to_owned();
+        assert_eq!(res.status(), 400);
+        let _ = res.text().await;
+
+        let mut detail = Value::Null;
+        for _ in 0..100 {
+            detail = api(&router, &format!("/api/requests/{id}")).await;
+            if detail["hints"].as_array().is_some_and(|h| !h.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(detail["hints"], json!([hint]), "{detail}");
+    }
+}
+
+#[tokio::test]
 async fn requests_show_what_is_in_flight_and_what_finished() {
     let upstream = MockUpstream::start(|received| {
         if received.json()["model"] == "smart" {
@@ -407,8 +454,9 @@ async fn env_uses_the_address_the_browser_reached() {
     );
     assert!(
         !sh.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
-        "unknown until a probe"
+        "no model declares a window"
     );
+    assert_eq!(env["largest_context_window"], Value::Null);
     assert!(
         env["powershell"]
             .as_str()
@@ -453,7 +501,7 @@ async fn reload_runs_through_the_same_path_as_sighup() {
 }
 
 #[tokio::test]
-async fn probe_lists_each_backends_models_and_feeds_the_context_limit() {
+async fn probe_lists_each_backends_models() {
     let upstream = MockUpstream::start(backend).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
     let (status, probe) = post_api(&router, "/api/probe", Value::Null).await;
@@ -473,15 +521,91 @@ async fn probe_lists_each_backends_models_and_feeds_the_context_limit() {
     let model = &parsed["models"].as_array().unwrap()[0];
     assert_eq!(model["backend"].as_str(), Some("mock"));
     assert_eq!(model["upstream_model"].as_str(), Some("unconfigured-model"));
-    assert_eq!(probe["max_context_tokens"], 32768);
+}
 
+#[tokio::test]
+async fn env_states_the_largest_declared_window() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(
+        &upstream.url(),
+        "context_window = 262144\n",
+    ))
+    .await;
     let env = api(&router, "/api/env").await;
+    assert_eq!(env["largest_context_window"], 262144);
+    let sh = env["sh"].as_str().unwrap();
     assert!(
-        env["sh"]
+        sh.contains("export CLAUDE_CODE_MAX_CONTEXT_TOKENS='262144'"),
+        "{sh}"
+    );
+}
+
+#[tokio::test]
+async fn env_shows_the_model_settings_in_every_format() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(
+        &upstream.url(),
+        "context_window = 262144\n",
+    ))
+    .await;
+    let env = api(&router, "/api/env").await;
+    let line = "# {\"modelSettings\":{\"smart\":{\"autoCompactWindow\":262144}}}\n";
+    for format in ["sh", "powershell"] {
+        let text = env[format].as_str().unwrap();
+        assert!(text.contains(line), "{format}: {text}");
+    }
+    let json: Value = serde_json::from_str(env["json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        json["modelSettings"],
+        json!({"smart": {"autoCompactWindow": 262144}})
+    );
+}
+
+#[tokio::test]
+async fn a_probe_changes_nothing_the_environment_says() {
+    let upstream = MockUpstream::start(backend).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let before = api(&router, "/api/env").await;
+    let (status, probe) = post_api(&router, "/api/probe", Value::Null).await;
+    assert_eq!(status, 200, "{probe}");
+    assert_eq!(
+        probe["backends"][0]["models"]["listed"][0]["context_length"], 32768,
+        "the backend listed a window"
+    );
+    assert!(probe.get("max_context_tokens").is_none(), "{probe}");
+    let after = api(&router, "/api/env").await;
+    for field in ["largest_context_window", "sh", "powershell", "json"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    assert!(
+        !after["sh"]
             .as_str()
             .unwrap()
-            .contains("export CLAUDE_CODE_MAX_CONTEXT_TOKENS='32768'"),
-        "{env}"
+            .contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+    );
+}
+
+#[tokio::test]
+async fn a_probe_snippet_carries_the_window_the_backend_listed() {
+    let upstream = MockUpstream::start(backend).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let (_, probe) = post_api(&router, "/api/probe", Value::Null).await;
+    let listed = &probe["backends"][0]["models"]["listed"];
+    let model = |index: usize| -> toml::Value {
+        let parsed: toml::Value =
+            toml::from_str(listed[index]["snippet"].as_str().unwrap()).unwrap();
+        parsed["models"][0].clone()
+    };
+    assert_eq!(model(1)["upstream_model"].as_str(), Some("smart"));
+    assert_eq!(
+        model(1)
+            .get("context_window")
+            .and_then(toml::Value::as_integer),
+        Some(65536)
+    );
+    assert!(
+        model(2).get("context_window").is_none(),
+        "a model listed without a window gets none"
     );
 }
 

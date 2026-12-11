@@ -8,6 +8,7 @@ mod catalog;
 mod event;
 mod failure;
 mod message;
+mod overflow;
 mod request;
 
 #[cfg(test)]
@@ -15,8 +16,9 @@ mod tests;
 
 pub use catalog::{Effort, Model};
 pub use event::{Event, StopReason, Usage};
-pub use failure::{Failure, FailureKind, MAX_MESSAGE_CHARS, says_context_exceeded};
+pub use failure::{Failure, FailureKind, MAX_MESSAGE_CHARS};
 pub use message::{Block, Message};
+pub use overflow::{Overflow, context_overflow};
 pub use request::{
     Image, Message as RequestMessage, Part, Request, Role, TEXT_SEPARATOR, Tool, ToolChoice,
 };

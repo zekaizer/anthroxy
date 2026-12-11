@@ -1,7 +1,7 @@
 //! What an error body from an OpenAI-compatible server says, as an IR
 //! failure.
 
-use crate::ir::{Failure, FailureKind, says_context_exceeded};
+use crate::ir::{Failure, FailureKind, context_overflow};
 
 use super::common::{error_document, error_names, parse_object};
 
@@ -10,7 +10,8 @@ pub const MAX_RAW_MESSAGE: usize = 200;
 
 /// The failure an error body stands for. `status` is the HTTP status it
 /// arrived with, absent inside an event stream. A context overflow named
-/// anywhere in the body is that kind whatever the status; otherwise the
+/// anywhere in the body is that kind whatever the status, with the sizes its
+/// message gives; otherwise the
 /// status decides where it says something, and the names the document uses
 /// do where it does not.
 pub fn decode(status: Option<u16>, raw: &[u8]) -> Failure {
@@ -29,18 +30,15 @@ pub fn decode(status: Option<u16>, raw: &[u8]) -> Failure {
             Vec::new(),
         ),
     };
-    let overflow = names
-        .iter()
-        .copied()
-        .chain([message.as_str()])
-        .any(says_context_exceeded);
-    let kind = match status.map(FailureKind::from_status) {
-        _ if overflow => FailureKind::ContextExceeded,
-        Some(kind) if !kind.is_unspecific() => kind,
-        _ => names
-            .into_iter()
-            .find_map(named_kind)
-            .unwrap_or(FailureKind::Upstream),
+    let kind = match context_overflow(names.iter().copied(), &message) {
+        Some(overflow) => FailureKind::ContextExceeded(overflow),
+        None => match status.map(FailureKind::from_status) {
+            Some(kind) if !kind.is_unspecific() => kind,
+            _ => names
+                .into_iter()
+                .find_map(named_kind)
+                .unwrap_or(FailureKind::Upstream),
+        },
     };
     Failure::new(kind, message)
 }

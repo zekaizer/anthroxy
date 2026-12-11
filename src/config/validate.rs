@@ -263,6 +263,11 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 "models[{index}].aliases: an alias must not be empty"
             ));
         }
+        if model.context_window == Some(0) {
+            problems.push(format!(
+                "models[{index}].context_window must be positive; leave it out when the window is not known"
+            ));
+        }
         if model.mid_conversation_system.is_some()
             && config
                 .backends

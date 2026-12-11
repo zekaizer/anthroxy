@@ -1,12 +1,10 @@
 //! `POST /api/probe`: each backend's credential and model list, from inside
 //! the running router.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
-use axum::extract::State;
 use axum::response::Response;
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -14,9 +12,7 @@ use serde_json::{Value, json};
 use super::{error, live};
 use crate::anthropic::ErrorType;
 use crate::config::snippet;
-use crate::ir::Model;
-use crate::routing::Registry;
-use crate::server::{AppState, RequestId, Snapshot};
+use crate::server::{RequestId, Snapshot};
 use crate::upstream::probe::{ModelsProbe, probe_all};
 use crate::upstream::{HttpClients, RetryPolicy, UpstreamClient};
 
@@ -24,7 +20,6 @@ use crate::upstream::{HttpClients, RetryPolicy, UpstreamClient};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn probe(
-    State(app): State<AppState>,
     Extension(snapshot): Extension<Arc<Snapshot>>,
     request_id: RequestId,
 ) -> Response {
@@ -49,7 +44,6 @@ pub async fn probe(
     };
     let backends: Vec<_> = snapshot.registry.backends().collect();
     let probes = probe_all(&client, backends.iter().map(|b| b.as_ref())).await;
-    let mut listed = HashMap::new();
     let mut reports = Vec::new();
     for (backend, probe) in backends.iter().zip(probes) {
         let request_headers = &probe.request_headers;
@@ -84,11 +78,10 @@ pub async fn probe(
                             "id": model.id,
                             "context_length": model.context_window,
                             "configured_as": configured,
-                            "snippet": snippet::model_block(&backend.name, &model.id),
+                            "snippet": snippet::model_block(&backend.name, &model.id, model.context_window),
                         })
                     })
                     .collect();
-                listed.insert(backend.name.clone(), models);
                 let headers: Vec<Value> = headers
                     .iter()
                     .map(|(name, value)| json!({"name": name, "value": value}))
@@ -117,31 +110,8 @@ pub async fn probe(
             "models": models,
         }));
     }
-    let max_context = max_context_tokens(&listed, &snapshot.registry);
-    app.set_probed(listed);
     live(&json!({
         "at": jiff::Timestamp::now(),
         "backends": reports,
-        "max_context_tokens": max_context,
     }))
-}
-
-/// The smallest context window among configured models whose backend listed
-/// one: the value Claude Code needs so it compacts in time for every model a
-/// session may switch to.
-pub fn max_context_tokens(
-    listed: &HashMap<String, Vec<Model>>,
-    registry: &Registry,
-) -> Option<u64> {
-    registry
-        .routes()
-        .iter()
-        .filter_map(|route| {
-            listed
-                .get(&route.backend.name)?
-                .iter()
-                .find(|model| model.id == route.upstream_model)?
-                .context_window
-        })
-        .min()
 }

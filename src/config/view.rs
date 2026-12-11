@@ -64,6 +64,7 @@ pub fn masked(config: &Config) -> Value {
                 "aliases": model.aliases,
                 "mid_conversation_system": model.mid_conversation_system,
                 "emulate": model.emulate.as_ref().map(|key| emulate(key, &config.presets)),
+                "context_window": model.context_window,
             })
         })
         .collect();
