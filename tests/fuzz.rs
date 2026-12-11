@@ -173,7 +173,15 @@ fn decoders_survive_arbitrary_documents() {
         let _ = anthropic::decode(bytes);
         let _ = anthropic::decode_models(bytes);
         let _ = anthropic::decode_error(Some(400), bytes);
-        let _ = anthropic::reword_error(bytes);
+        let _ = anthropic::reword_error(bytes, anthroxy::ir::Overflow::Unmeasured { limit: None });
+        let _ = anthropic::reword_error(
+            bytes,
+            anthroxy::ir::Overflow::Output {
+                prompt: 1,
+                requested: u64::MAX,
+                limit: 2,
+            },
+        );
         let _ = openai::decode_response(bytes);
         let _ = openai::decode_models(bytes);
         let _ = openai::decode_error(Some(500), bytes);

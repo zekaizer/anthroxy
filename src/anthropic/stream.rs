@@ -495,19 +495,22 @@ mod tests {
     }
 
     #[test]
-    fn a_context_overflow_event_says_prompt_is_too_long() {
-        let mut out = String::new();
+    fn an_overflow_event_is_worded_like_the_document() {
         let failure = Failure::new(
-            FailureKind::ContextExceeded(crate::ir::Overflow::Unmeasured { limit: None }),
-            "8192 tokens at most",
+            FailureKind::ContextExceeded(crate::ir::Overflow::Prompt {
+                tokens: 9000,
+                limit: 8192,
+            }),
+            "request (9000 tokens) exceeds the available context size (8192 tokens)",
         );
+        let mut out = String::new();
         StreamEncoder::new("m").error(&failure, &mut out);
-        assert_eq!(
-            out,
-            frame(
-                "error",
-                r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 8192 tokens at most"}}"#
-            )
+        let document = serde_json::to_string(&crate::anthropic::encode_error(&failure)).unwrap();
+        assert_eq!(out, frame("error", &document));
+        assert!(
+            document
+                .contains(r#""message":"prompt is too long: 9000 tokens > 8192 maximum (request"#),
+            "{document}"
         );
     }
 

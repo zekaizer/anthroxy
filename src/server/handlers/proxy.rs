@@ -3,6 +3,7 @@
 /// Claude Code names the conversation a request belongs to in this header.
 pub(crate) const SESSION_ID: &str = "x-claude-code-session-id";
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -352,10 +353,15 @@ async fn handle(
         });
         let (bytes, content_type) = match backend.kind {
             BackendKind::Passthrough => (raw, content_type),
-            BackendKind::Anthropic => match anthropic::reword_error(&raw) {
-                Some(reworded) => (Bytes::from(reworded), content_type),
-                None => (raw, content_type),
-            },
+            BackendKind::Anthropic => {
+                let overflow = translate::failure(backend.kind, Some(status.as_u16()), &raw)
+                    .kind
+                    .overflow();
+                match overflow.and_then(|overflow| anthropic::reword_error(&raw, overflow)) {
+                    Some(Cow::Owned(reworded)) => (Bytes::from(reworded), content_type),
+                    _ => (raw, content_type),
+                }
+            }
             BackendKind::OpenAi => {
                 let document = translate::upstream_error(status, &raw, request_id.as_str());
                 headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));

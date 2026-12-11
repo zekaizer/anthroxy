@@ -1,8 +1,10 @@
+use std::borrow::Cow;
+
 use http::StatusCode;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::ir::{Failure, FailureKind, context_overflow};
+use crate::ir::{Failure, FailureKind, Overflow, context_overflow};
 
 /// `error.type` values defined by the Anthropic API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -110,21 +112,40 @@ pub struct ErrorDetail {
     pub message: String,
 }
 
-/// How the API starts the message of a request over the context window;
-/// Claude Code compacts the conversation on it.
+/// How the API starts the message of a prompt over the context window;
+/// Claude Code compacts the conversation on it, and reads `N tokens > M` right
+/// after it.
 const PROMPT_TOO_LONG: &str = "prompt is too long: ";
 
-fn prompt_too_long(message: &str) -> String {
-    format!("{PROMPT_TOO_LONG}{message}")
+/// How the API starts the message of a prompt that fits with an output that
+/// does not; Claude Code lowers `max_tokens` on it instead of compacting.
+const MAX_TOKENS_OVERFLOW: &str = "input length and `max_tokens` exceed context limit: ";
+
+/// The message of a context overflow, chosen from its sizes alone. `words` is
+/// the origin's own message; it follows the numbers in parentheses, since
+/// Claude Code reads them only when no digit stands between the phrase and the
+/// first number.
+fn overflow_message(overflow: Overflow, words: &str) -> String {
+    match overflow {
+        Overflow::Prompt { tokens, limit } => {
+            format!("{PROMPT_TOO_LONG}{tokens} tokens > {limit} maximum ({words})")
+        }
+        Overflow::Output {
+            prompt,
+            requested,
+            limit,
+        } => format!("{MAX_TOKENS_OVERFLOW}{prompt} + {requested} > {limit} ({words})"),
+        Overflow::Unmeasured { .. } => format!("{PROMPT_TOO_LONG}{words}"),
+    }
 }
 
 impl ErrorDetail {
     /// The `error` object of a document and of an `error` event alike. A
-    /// context overflow is worded as the API words it, `prompt is too long: `
-    /// before the origin's message, since that is what a client compacts on.
+    /// context overflow is worded by [`overflow_message`]; every other kind
+    /// keeps the origin's message.
     pub fn from_failure(failure: &Failure) -> Self {
         let message = match failure.kind {
-            FailureKind::ContextExceeded(_) => prompt_too_long(&failure.message),
+            FailureKind::ContextExceeded(overflow) => overflow_message(overflow, &failure.message),
             _ => failure.message.clone(),
         };
         Self {
@@ -193,12 +214,13 @@ pub fn decode_error(status: Option<u16>, raw: &[u8]) -> Failure {
     Failure::new(kind, message)
 }
 
-/// An Anthropic error document from a backend, with a context overflow the
-/// backend worded its own way reworded as the API words it. Only
-/// `error.message` changes; every other field, and the order of all of them,
-/// comes back as the backend sent it. `None` when `raw` is not an error
-/// document, or its message is not such an overflow, and is relayed as is.
-pub fn reword_error(raw: &[u8]) -> Option<Vec<u8>> {
+/// `raw`, an Anthropic error document a backend sent, with its message worded
+/// for `overflow` by [`overflow_message`]. Only `error.message` changes; every
+/// other field, and the order of all of them, comes back as the backend sent
+/// it. A message that already starts with either wording comes back as `raw`,
+/// so a second router in a chain relays what the first wrote. `None` when
+/// `raw` is not an error document with a string message.
+pub fn reword_error(raw: &[u8], overflow: Overflow) -> Option<Cow<'_, [u8]>> {
     let mut document: Value = serde_json::from_slice(raw).ok()?;
     let object = document.as_object_mut()?;
     if object.get("type").and_then(Value::as_str) != Some("error") {
@@ -209,11 +231,11 @@ pub fn reword_error(raw: &[u8]) -> Option<Vec<u8>> {
         .as_object_mut()?
         .get_mut("message")?;
     let text = message.as_str()?;
-    if text.starts_with(PROMPT_TOO_LONG) || context_overflow([], text).is_none() {
-        return None;
+    if text.starts_with(PROMPT_TOO_LONG) || text.starts_with(MAX_TOKENS_OVERFLOW) {
+        return Some(Cow::Borrowed(raw));
     }
-    *message = Value::String(prompt_too_long(text));
-    serde_json::to_vec(&document).ok()
+    *message = Value::String(overflow_message(overflow, text));
+    serde_json::to_vec(&document).ok().map(Cow::Owned)
 }
 
 /// Characters of a body that is not an error document reported as the detail.

@@ -1355,16 +1355,29 @@ async fn upstream_error_body_is_relayed_unchanged() {
 /// vLLM's Messages endpoint refusing a prompt over the context window.
 const VLLM_OVERFLOW: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens. However, your prompt contains 9000 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt."}}"#;
 
-#[tokio::test]
-async fn a_backends_context_overflow_reaches_the_client_as_prompt_is_too_long() {
-    let upstream = MockUpstream::start(|_| {
+/// The message of the `invalid_request_error` document `res` carries.
+async fn error_message(res: reqwest::Response) -> String {
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["type"], "error", "{body}");
+    assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+    body["error"]["message"].as_str().unwrap().to_owned()
+}
+
+/// A backend answering every request with `status` and the JSON `body`.
+async fn refusing(status: u16, body: &'static str) -> MockUpstream {
+    MockUpstream::start(move |_| {
         Response::builder()
-            .status(400)
+            .status(status)
             .header("content-type", "application/json")
-            .body(Body::from(VLLM_OVERFLOW))
+            .body(Body::from(body))
             .unwrap()
     })
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn an_anthropic_backends_overflow_reaches_the_client_with_its_sizes() {
+    let upstream = refusing(400, VLLM_OVERFLOW).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
     let res = router
         .post("/v1/messages", &messages_body("fast"))
@@ -1372,13 +1385,32 @@ async fn a_backends_context_overflow_reaches_the_client_as_prompt_is_too_long() 
         .await
         .unwrap();
     assert_eq!(res.status(), 400);
-    assert_eq!(res.headers()["content-type"], "application/json");
-    let body: Value = res.json().await.unwrap();
-    assert_eq!(body["type"], "error");
-    assert_eq!(body["error"]["type"], "invalid_request_error");
-    let message = body["error"]["message"].as_str().unwrap();
+    let words = serde_json::from_str::<Value>(VLLM_OVERFLOW).unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        error_message(res).await,
+        format!("prompt is too long: 9000 tokens > 8192 maximum ({words})")
+    );
+}
+
+#[tokio::test]
+async fn an_anthropic_backends_output_overflow_asks_for_a_smaller_max_tokens() {
+    const OUTPUT_OVERFLOW: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (7000 in the messages, 2000 in the completion). Please reduce the length of the messages or completion."}}"#;
+    let upstream = refusing(400, OUTPUT_OVERFLOW).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let message = error_message(res).await;
     assert!(
-        message.starts_with("prompt is too long: This model's maximum context length"),
+        message.starts_with(
+            "input length and `max_tokens` exceed context limit: 7000 + 2000 > 8192 (This model's"
+        ),
         "{message}"
     );
 }
