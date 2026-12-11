@@ -24,6 +24,15 @@ up to the assumed window. Measured on 2.1.341 with 256000 for an unrecognised
 id: `/context`, the status line's `used_percentage` (2.1.336 and later) and
 proactive compaction all follow it.
 
+`CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1` stops proactive
+compaction for an unrecognised id that has no `modelSettings` entry. Measured
+on 2.1.341 with `CLAUDE_CODE_MAX_CONTEXT_TOKENS=256000`, Claude Code compacted
+by itself at about 223000 without the variable. With it, requests reached
+263,922 tokens and compaction waited for the backend's refusal. An id with an
+entry compacted by itself either way. Under an assumed window of 64000 and no
+variable, Claude Code compacted every round or two and ended the turn as
+thrashing.
+
 Until now the console derived `CLAUDE_CODE_MAX_CONTEXT_TOKENS` from the
 smallest window its last probe found among configured models. The value lived
 in the running router's memory, so `anthroxy env` never printed it, and it held
@@ -47,7 +56,9 @@ every larger model to the smallest window.
   them unchanged and says that the windows were not passed.
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is the largest declared window, so that no
   model's entry is cut down to the assumed window.
-  `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1` stays.
+- `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1` is set only while no
+  model declares a window of at least 100000, that is, while the fragment is
+  empty.
 - The console's environment view prints what `anthroxy env` prints, for the
   address the browser used. A probe no longer changes it. The probe's
   `[[models]]` snippet carries the window the backend listed, so a listed
@@ -64,6 +75,16 @@ every larger model to the smallest window.
   Code's gauge and compaction point for that model cannot follow it. The
   backend's refusal is what makes the client compact.
 - A model that declares no window is assumed to have the largest declared one.
+- Once a window of at least 100000 is declared, the enforcement variable is
+  not set. A session that has only the variables, such as pasted exports or an
+  IDE, compacts every unrecognised model at the largest declared window less
+  Claude Code's reserve, before a refusal. A model that declares no window is
+  compacted there too, so a model whose real window is larger has to declare
+  it.
+- The fragment is what makes a model with a smaller declared window compact at
+  its own.
+- While every declared window is below 100000, the enforcement variable stays,
+  and every model compacts only after its backend refuses.
 - A live model reaches the fragment only once it has a `[[models]]` entry.
 - A session that `anthroxy claude` did not start gets the windows only when
   its settings carry the fragment.

@@ -278,8 +278,13 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   one comment line to copy into `~/.claude/settings.json`. `anthroxy claude`
   passes it as `--settings` before the arguments it was given. When those
   arguments carry their own `--settings`, it passes them unchanged and says
-  that the windows were not passed. ADR-0024 records why the window is
-  declared here.
+  that the windows were not passed. While no model declares a window of at
+  least 100000, `anthroxy env`, `anthroxy claude` and the console's
+  environment view also set
+  `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1`, and every model
+  compacts only after its backend refuses. Once one does, the variable is left
+  out, so a session that has only the variables compacts by itself at the
+  largest declared window. ADR-0024 records why the window is declared here.
 
 ### Credentials
 

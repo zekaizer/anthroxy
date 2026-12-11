@@ -104,20 +104,7 @@ impl ClientEnv {
             .clone()
             .or_else(|| config.models.first().map(|m| m.id.clone()))
             .unwrap_or_default();
-        let mut vars = vec![("ANTHROPIC_BASE_URL", base_url.to_owned())];
-        if config.server.v1_auth != super::V1Auth::None {
-            vars.push(("ANTHROPIC_AUTH_TOKEN", config.server.token.resolve()?));
-        }
-        vars.push(("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1".to_owned()));
-        vars.push((
-            "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
-            "1".to_owned(),
-        ));
-        if let Some(window) = largest_window(config) {
-            vars.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
-        }
-        vars.push(("ANTHROPIC_MODEL", default_model));
-        let windows = config
+        let windows: Vec<(String, u64)> = config
             .models
             .iter()
             .filter_map(|m| Some((m, m.context_window?)))
@@ -128,6 +115,24 @@ impl ClientEnv {
                     .map(move |name| (name.clone(), window))
             })
             .collect();
+        let mut vars = vec![("ANTHROPIC_BASE_URL", base_url.to_owned())];
+        if config.server.v1_auth != super::V1Auth::None {
+            vars.push(("ANTHROPIC_AUTH_TOKEN", config.server.token.resolve()?));
+        }
+        vars.push(("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1".to_owned()));
+        // Without it Claude Code compacts at the assumed window less about
+        // 33000 tokens; set while no window reaches the floor, because with a
+        // window of 64000 that compaction thrashed (Claude Code 2.1.341).
+        if windows.is_empty() {
+            vars.push((
+                "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
+                "1".to_owned(),
+            ));
+        }
+        if let Some(window) = largest_window(config) {
+            vars.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
+        }
+        vars.push(("ANTHROPIC_MODEL", default_model));
         Ok(Self {
             entry: Entry::Gateway,
             vars,
@@ -518,26 +523,55 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_format_turns_off_the_unknown_model_window() {
-        let config = config("0.0.0.0:8787");
-        let sh = render_for(&config, None, EnvFormat::Sh);
-        assert!(
-            sh.contains("export CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT='1'\n"),
+    const ENFORCEMENT: &str = "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT";
+
+    /// Whether the gateway's variables for `config`, and each format, set
+    /// [`ENFORCEMENT`] to `1`, failing when they disagree.
+    fn turns_off_enforcement(config: &Config) -> bool {
+        let env = ClientEnv::gateway(config, "http://x").unwrap();
+        let set = env.vars().contains(&(ENFORCEMENT, "1".to_owned()));
+        let sh = env.render(EnvFormat::Sh, false);
+        assert_eq!(
+            sh.contains(&format!("export {ENFORCEMENT}='1'\n")),
+            set,
             "{sh}"
         );
-        let powershell = render_for(&config, None, EnvFormat::Powershell);
-        assert!(
-            powershell
-                .contains("$env:CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT = '1'\n"),
+        let powershell = env.render(EnvFormat::Powershell, false);
+        assert_eq!(
+            powershell.contains(&format!("$env:{ENFORCEMENT} = '1'\n")),
+            set,
             "{powershell}"
         );
         let json: serde_json::Value =
-            serde_json::from_str(&render_for(&config, None, EnvFormat::Json)).unwrap();
-        assert_eq!(
-            json["env"]["CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT"],
-            "1"
-        );
+            serde_json::from_str(&env.render(EnvFormat::Json, false)).unwrap();
+        assert_eq!(json["env"].get(ENFORCEMENT).is_some(), set, "{json}");
+        if !set {
+            assert!(!sh.contains(ENFORCEMENT), "{sh}");
+            assert!(!powershell.contains(ENFORCEMENT), "{powershell}");
+        }
+        set
+    }
+
+    #[test]
+    fn without_a_declared_window_every_format_turns_off_the_unknown_model_window() {
+        assert!(turns_off_enforcement(&config("0.0.0.0:8787")));
+    }
+
+    #[test]
+    fn a_window_of_100000_or_more_leaves_the_unknown_model_window_enforced() {
+        assert!(!turns_off_enforcement(&windowed()));
+        let text = "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\ncontext_window = 100000\n";
+        assert!(!turns_off_enforcement(
+            &Config::parse(text, |_| None).unwrap()
+        ));
+    }
+
+    #[test]
+    fn windows_all_below_100000_still_turn_off_the_unknown_model_window() {
+        let text = "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\ncontext_window = 99999\n[[models]]\nid = \"n\"\nbackend = \"a\"\ncontext_window = 32768\n";
+        assert!(turns_off_enforcement(
+            &Config::parse(text, |_| None).unwrap()
+        ));
     }
 
     #[test]

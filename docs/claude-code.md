@@ -81,7 +81,9 @@ set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the largest declared window so that no
 entry is capped below its own. The window `anthroxy claude` passes replaces one
 the user's own settings give the same id, such as the value `/autocompact`
 saves, and other keys under that id stay (measured on 2.1.341). A session
-started another way needs the fragment in its own settings.
+started another way needs the fragment in its own settings to give each model
+its own window. With the variables alone, once a declared window reaches
+100000, it compacts every unrecognised id at the largest declared window.
 
 Measured on 2.1.341 with an entry of 256000 for an unrecognised id, `/context`
 read `48.8k / 256k (19%)` instead of `48.8k / 1m (5%)`, and the status line's
@@ -94,12 +96,16 @@ it declares nothing or less than 100000, is shown against the largest declared
 window (measured through `anthroxy claude` with 32768 beside 120000).
 
 `CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1` (2.1.223 and later,
-official environment variables page), which `anthroxy env` sets, stops proactive
-compaction only for an unrecognised id with no entry. Such a model compacts only
-after its backend refuses the conversation. Measured on 2.1.341, the variable
-let requests reach 263,922 tokens under `CLAUDE_CODE_MAX_CONTEXT_TOKENS=256000`,
-did not stop compaction for an id with an entry, and changed neither the display
-nor the compaction after a refusal.
+official environment variables page) stops proactive compaction only for an
+unrecognised id with no entry. Such a model compacts only after its backend
+refuses the conversation. Measured on 2.1.341, the variable let requests reach
+263,922 tokens under `CLAUDE_CODE_MAX_CONTEXT_TOKENS=256000`, did not stop
+compaction for an id with an entry, and changed neither the display nor the
+compaction after a refusal. Without it, under the same assumed window, Claude
+Code compacted at about 223000 with no request refused. `anthroxy env` and
+`anthroxy claude` set the variable only while no model declares a window of at
+least 100000. Under an assumed window of 64000 and no variable, Claude Code
+compacted every round or two and ended the turn as thrashing (measured).
 
 A too-long refusal makes Claude Code compact. On HTTP 400 or 413 with
 `prompt is too long`, it sends a summary request to the same model, with the

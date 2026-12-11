@@ -641,6 +641,29 @@ fn env_sets_the_assumed_window_to_the_largest_declared_one() {
 }
 
 #[test]
+fn env_leaves_the_unknown_model_window_enforced_once_a_window_is_declared() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), "context_window = 262144\n");
+    for format in ["sh", "powershell", "json"] {
+        bin()
+            .args([
+                "--config",
+                path.to_str().unwrap(),
+                "env",
+                "--format",
+                format,
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"))
+            .stdout(
+                predicate::str::contains("CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT")
+                    .not(),
+            );
+    }
+}
+
+#[test]
 fn env_prints_the_model_settings_beside_the_variables() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_config(
@@ -1405,7 +1428,7 @@ fn fake_claude(dir: &std::path::Path) -> std::path::PathBuf {
     std::fs::write(
         &script,
         "#!/bin/sh\n\
-         for name in ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL CLAUDE_CODE_MAX_CONTEXT_TOKENS HTTPS_PROXY NODE_EXTRA_CA_CERTS CLAUDE_CODE_ENTRYPOINT KEPT; do\n\
+         for name in ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL CLAUDE_CODE_MAX_CONTEXT_TOKENS CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT HTTPS_PROXY NODE_EXTRA_CA_CERTS CLAUDE_CODE_ENTRYPOINT KEPT; do\n\
            eval \"value=\\${$name-<unset>}\"; echo \"$name=$value\"\n\
          done\n\
          for arg in \"$@\"; do echo \"arg=$arg\"; done\n\
@@ -1468,6 +1491,10 @@ fn claude_starts_with_the_gateway_variables_and_its_own_arguments() {
         "{stdout}"
     );
     assert!(
+        stdout.contains("CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1\n"),
+        "{stdout}"
+    );
+    assert!(
         stdout.contains("KEPT=yes\n"),
         "the rest of the environment carries over"
     );
@@ -1491,6 +1518,7 @@ fn claude_passes_the_model_settings_before_its_own_arguments() {
 
     let out = bin_with_path(&bin)
         .args(["--config", path.to_str().unwrap(), "claude", "-p", "hi"])
+        .env_remove("CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT")
         .output()
         .unwrap();
 
@@ -1508,6 +1536,10 @@ fn claude_passes_the_model_settings_before_its_own_arguments() {
     );
     assert!(
         stdout.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=<unset>\n"),
         "{stdout}"
     );
 }
