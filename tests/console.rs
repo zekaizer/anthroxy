@@ -407,8 +407,9 @@ async fn env_uses_the_address_the_browser_reached() {
     );
     assert!(
         !sh.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
-        "unknown until a probe"
+        "no model declares a window"
     );
+    assert_eq!(env["largest_context_window"], Value::Null);
     assert!(
         env["powershell"]
             .as_str()
@@ -453,7 +454,7 @@ async fn reload_runs_through_the_same_path_as_sighup() {
 }
 
 #[tokio::test]
-async fn probe_lists_each_backends_models_and_feeds_the_context_limit() {
+async fn probe_lists_each_backends_models() {
     let upstream = MockUpstream::start(backend).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
     let (status, probe) = post_api(&router, "/api/probe", Value::Null).await;
@@ -473,15 +474,46 @@ async fn probe_lists_each_backends_models_and_feeds_the_context_limit() {
     let model = &parsed["models"].as_array().unwrap()[0];
     assert_eq!(model["backend"].as_str(), Some("mock"));
     assert_eq!(model["upstream_model"].as_str(), Some("unconfigured-model"));
-    assert_eq!(probe["max_context_tokens"], 32768);
+}
 
+#[tokio::test]
+async fn env_states_the_largest_declared_window() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(
+        &upstream.url(),
+        "context_window = 262144\n",
+    ))
+    .await;
     let env = api(&router, "/api/env").await;
+    assert_eq!(env["largest_context_window"], 262144);
+    let sh = env["sh"].as_str().unwrap();
     assert!(
-        env["sh"]
+        sh.contains("export CLAUDE_CODE_MAX_CONTEXT_TOKENS='262144'"),
+        "{sh}"
+    );
+}
+
+#[tokio::test]
+async fn a_probe_changes_nothing_the_environment_says() {
+    let upstream = MockUpstream::start(backend).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let before = api(&router, "/api/env").await;
+    let (status, probe) = post_api(&router, "/api/probe", Value::Null).await;
+    assert_eq!(status, 200, "{probe}");
+    assert_eq!(
+        probe["backends"][0]["models"]["listed"][0]["context_length"], 32768,
+        "the backend listed a window"
+    );
+    assert!(probe.get("max_context_tokens").is_none(), "{probe}");
+    let after = api(&router, "/api/env").await;
+    for field in ["largest_context_window", "sh", "powershell", "json"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    assert!(
+        !after["sh"]
             .as_str()
             .unwrap()
-            .contains("export CLAUDE_CODE_MAX_CONTEXT_TOKENS='32768'"),
-        "{env}"
+            .contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
     );
 }
 

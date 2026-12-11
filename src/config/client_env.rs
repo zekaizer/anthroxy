@@ -51,13 +51,20 @@ pub fn launcher(config_path: Option<&std::path::Path>, intercept: bool) -> Strin
 
 /// Every variable [`vars`] can set: what a session meant for the
 /// intercepting listener must not inherit.
-pub const GATEWAY_NAMES: [&str; 5] = [
+pub const GATEWAY_NAMES: [&str; 6] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
     "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
     "ANTHROPIC_MODEL",
 ];
+
+/// The largest `context_window` a model declares: the window Claude Code
+/// assumes for an id it does not recognise. `None` when no model declares one.
+pub fn largest_window(config: &Config) -> Option<u64> {
+    config.models.iter().filter_map(|m| m.context_window).max()
+}
 
 /// The variables, in output order. Fails only when `/v1` needs a token that
 /// is in a variable it cannot read.
@@ -80,6 +87,9 @@ pub fn vars(
         "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
         "1".to_owned(),
     ));
+    if let Some(window) = largest_window(config) {
+        vars.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
+    }
     vars.push(("ANTHROPIC_MODEL", default_model));
     Ok(vars)
 }
@@ -195,6 +205,17 @@ mod tests {
         Config::parse(&text, |_| None).unwrap()
     }
 
+    /// Models declaring 1000000, 262144 (with an alias) and 32768 tokens, and
+    /// one declaring none.
+    fn windowed() -> Config {
+        let text = "[server]\nlisten = \"127.0.0.1:8787\"\ntoken = \"tok\"\n[backends.a]\nurl = \"http://a\"\n\
+            [[models]]\nid = \"big\"\nbackend = \"a\"\ncontext_window = 1000000\n\
+            [[models]]\nid = \"mid\"\nbackend = \"a\"\naliases = [\"claude-haiku-4-5\"]\ncontext_window = 262144\n\
+            [[models]]\nid = \"small\"\nbackend = \"a\"\ncontext_window = 32768\n\
+            [[models]]\nid = \"bare\"\nbackend = \"a\"\n";
+        Config::parse(text, |_| None).unwrap()
+    }
+
     fn render_for(config: &Config, explicit: Option<&str>, format: EnvFormat) -> String {
         let host = host(config, explicit);
         render(
@@ -234,9 +255,48 @@ mod tests {
 
     #[test]
     fn gateway_names_hold_every_variable_vars_sets() {
-        let config = config("127.0.0.1:8787");
-        for (name, _) in vars(&config, "http://x").unwrap() {
+        for (name, _) in vars(&windowed(), "http://x").unwrap() {
             assert!(GATEWAY_NAMES.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_assumed_window_is_the_largest_declared_one_in_every_format() {
+        let config = windowed();
+        let sh = render_for(&config, None, EnvFormat::Sh);
+        assert!(
+            sh.contains(
+                "export CLAUDE_CODE_MAX_CONTEXT_TOKENS='1000000'\nexport ANTHROPIC_MODEL='big'\n"
+            ),
+            "{sh}"
+        );
+        let powershell = render_for(&config, None, EnvFormat::Powershell);
+        assert!(
+            powershell.contains("$env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = '1000000'\n"),
+            "{powershell}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&render_for(&config, None, EnvFormat::Json)).unwrap();
+        assert_eq!(json["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000");
+    }
+
+    #[test]
+    fn a_window_below_100000_still_sets_the_assumed_window() {
+        let text = "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\ncontext_window = 32768\n";
+        let config = Config::parse(text, |_| None).unwrap();
+        let sh = render_for(&config, None, EnvFormat::Sh);
+        assert!(
+            sh.contains("export CLAUDE_CODE_MAX_CONTEXT_TOKENS='32768'\n"),
+            "{sh}"
+        );
+    }
+
+    #[test]
+    fn without_a_declared_window_there_is_no_assumed_window() {
+        let config = config("127.0.0.1:8787");
+        for format in [EnvFormat::Sh, EnvFormat::Powershell, EnvFormat::Json] {
+            let out = render_for(&config, None, format);
+            assert!(!out.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), "{out}");
         }
     }
 

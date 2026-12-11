@@ -621,6 +621,25 @@ fn env_prints_shell_exports_and_json() {
         ));
 }
 
+#[test]
+fn env_sets_the_assumed_window_to_the_largest_declared_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), "context_window = 262144\n");
+    bin()
+        .args(["--config", path.to_str().unwrap(), "env"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "export CLAUDE_CODE_MAX_CONTEXT_TOKENS='262144'\n",
+        ));
+    let path = write_config(dir.path(), "");
+    bin()
+        .args(["--config", path.to_str().unwrap(), "env"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS").not());
+}
+
 /// A configuration intercepting on `127.0.0.1:18788` with its CA under `dir`.
 fn intercept_config(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let ca = dir.join("intercept");

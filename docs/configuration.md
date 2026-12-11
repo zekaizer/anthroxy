@@ -266,8 +266,11 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
 - `context_window` declares how many tokens of context a `[[models]]` entry's
   model accepts. It is optional; zero is refused. Left out, the model has no
   declared window. `GET /v1/models` lists it, and the console's configuration
-  view shows it per model.
-  ADR-0024 records why the window is declared here.
+  view shows it per model. `anthroxy env`, and the console's environment view,
+  set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the largest declared window, the
+  window Claude Code assumes for a model it does not recognise; with no
+  declared window the variable is left out. ADR-0024 records why the window is
+  declared here.
 
 ### Credentials
 
