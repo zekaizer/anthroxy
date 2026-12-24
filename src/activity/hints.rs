@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::config::client_env::AUTO_COMPACT_FLOOR;
 use crate::config::{BackendKind, snippet};
-use crate::ir::Overflow;
+use crate::ir::FailureKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hint {
@@ -26,9 +26,8 @@ pub struct UpstreamFailure<'a> {
     pub set_fields: &'a [String],
     pub status: u16,
     pub body: &'a str,
-    /// The context overflow the backend's error body reported, as its codec
-    /// read it; `None` for any other failure.
-    pub overflow: Option<Overflow>,
+    /// What the backend's error body reported, as its codec read it.
+    pub reported: FailureKind,
 }
 
 pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
@@ -39,7 +38,7 @@ pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
     if failure.kind == BackendKind::Anthropic {
         hints.extend(drop_fields_hint(failure));
     }
-    if let Some(overflow) = failure.overflow {
+    if let FailureKind::ContextExceeded(overflow) = failure.reported {
         let model = failure.upstream_model;
         hints.push(match overflow.limit() {
             Some(limit) if limit >= AUTO_COMPACT_FLOOR => Hint {
@@ -60,6 +59,15 @@ pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
                 ),
                 snippet: None,
             },
+        });
+    }
+    if failure.reported == FailureKind::ImagesRefused {
+        hints.push(Hint {
+            summary: format!(
+                "`{}` takes no images; declare it with `images = false` on the [[models]] entry that serves it, and the router refuses them without asking the backend",
+                failure.upstream_model
+            ),
+            snippet: Some("images = false".to_owned()),
         });
     }
     let lower = failure.body.to_ascii_lowercase();
@@ -252,6 +260,7 @@ fn field_path(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::Overflow;
 
     fn failure<'a>(status: u16, body: &'a str, drop_fields: &'a [String]) -> UpstreamFailure<'a> {
         UpstreamFailure {
@@ -262,7 +271,7 @@ mod tests {
             set_fields: &[],
             status,
             body,
-            overflow: None,
+            reported: FailureKind::from_status(status),
         }
     }
 
@@ -389,7 +398,7 @@ drop_fields = ["metadata.user_id", "context_management", "metadata.trace"]"#]
                 100000,
             ),
         ] {
-            overflow.overflow = Some(named);
+            overflow.reported = FailureKind::ContextExceeded(named);
             let hints = hints(&overflow);
             assert_eq!(
                 hints,
@@ -405,7 +414,7 @@ drop_fields = ["metadata.user_id", "context_management", "metadata.trace"]"#]
     #[test]
     fn a_window_below_what_claude_code_takes_per_model_is_not_suggested() {
         let mut overflow = failure(400, "request (60016 tokens) exceeds", &[]);
-        overflow.overflow = Some(Overflow::Prompt {
+        overflow.reported = FailureKind::ContextExceeded(Overflow::Prompt {
             tokens: 60016,
             limit: 99999,
         });
@@ -422,7 +431,7 @@ drop_fields = ["metadata.user_id", "context_management", "metadata.trace"]"#]
     #[test]
     fn an_overflow_without_a_limit_hints_without_a_snippet() {
         let mut overflow = failure(400, r#"{"error":"Context size has been exceeded."}"#, &[]);
-        overflow.overflow = Some(Overflow::Unmeasured { limit: None });
+        overflow.reported = FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None });
         let hints = hints(&overflow);
         assert_eq!(
             hints,
@@ -437,6 +446,23 @@ drop_fields = ["metadata.user_id", "context_management", "metadata.trace"]"#]
         assert!(
             super::hints(&unread).is_empty(),
             "the hint follows the codec's reading, not the body"
+        );
+    }
+
+    #[test]
+    fn a_refusal_of_images_hints_declaring_it() {
+        let mut refused = failure(400, "Qwen/Qwen3.5-32B is not a multimodal model", &[]);
+        assert!(
+            hints(&refused).is_empty(),
+            "the hint follows the codec's reading, not the body"
+        );
+        refused.reported = FailureKind::ImagesRefused;
+        assert_eq!(
+            hints(&refused),
+            [Hint {
+                summary: "`Qwen/Qwen3.5-32B` takes no images; declare it with `images = false` on the [[models]] entry that serves it, and the router refuses them without asking the backend".to_owned(),
+                snippet: Some("images = false".to_owned()),
+            }]
         );
     }
 

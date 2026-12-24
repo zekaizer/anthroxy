@@ -359,7 +359,7 @@ async fn handle(
                     set_fields: &set_paths,
                     status: status.as_u16(),
                     body: &text,
-                    overflow: refusal.failure.kind.overflow(),
+                    reported: refusal.failure.kind,
                 }),
             )
         });

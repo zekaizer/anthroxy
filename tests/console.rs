@@ -13,7 +13,7 @@ use axum::response::Response;
 use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
 use support::openai::sse_response;
-use support::router::{TOKEN, config_with_backend, messages_body};
+use support::router::{TOKEN, config_with_backend, image_body, messages_body};
 use support::{MockUpstream, TestRouter};
 
 const SSE: &str = concat!(
@@ -211,6 +211,38 @@ async fn status_reports_the_running_configuration_without_its_secrets() {
     assert_eq!(config["upstream"]["non_stream_timeout"], "15m");
     assert_eq!(config["upstream"]["stream_first_byte_timeout"], "5m");
     assert_eq!(config["upstream"]["stream_idle_timeout"], "1m");
+}
+
+#[tokio::test]
+async fn a_refusal_of_images_shows_the_backends_words_and_the_declaration_to_add() {
+    let words = "mock-fast-v1 is not a multimodal model";
+    let upstream = MockUpstream::start(move |_| {
+        json_response(
+            400,
+            json!({"type": "error", "error": {"type": "invalid_request_error", "message": words}}),
+        )
+    })
+    .await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &image_body("fast"))
+        .send()
+        .await
+        .unwrap();
+    let id = res.headers()["x-request-id"].to_str().unwrap().to_owned();
+    let _ = res.text().await;
+    let detail = api(&router, &format!("/api/requests/{id}")).await;
+    assert_eq!(detail["status"], 400, "{detail}");
+    assert_eq!(detail["error"], words);
+    assert!(detail["error_body"].as_str().unwrap().contains(words));
+    assert_eq!(
+        detail["hints"],
+        json!([{
+            "summary": "`mock-fast-v1` takes no images; declare it with `images = false` on the [[models]] entry that serves it, and the router refuses them without asking the backend",
+            "snippet": "images = false"
+        }]),
+        "{detail}"
+    );
 }
 
 #[tokio::test]
