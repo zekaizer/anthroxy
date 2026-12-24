@@ -1803,6 +1803,19 @@ fn a_model_may_declare_its_context_window() {
 }
 
 #[test]
+fn a_model_may_declare_that_it_takes_no_images() {
+    let c = parse(&format!("{MINIMAL}images = false\n")).unwrap();
+    assert_eq!(c.models[0].images, Some(false));
+    assert_eq!(view::masked(&c)["models"][0]["images"], false);
+    let c = parse(MINIMAL).unwrap();
+    assert_eq!(c.models[0].images, None);
+    assert_eq!(
+        view::masked(&c)["models"][0]["images"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
 fn a_zero_context_window_is_refused_with_the_models_index() {
     let p = problems(&format!(
         "{MINIMAL}\n[[models]]\nid = \"other\"\nbackend = \"local\"\ncontext_window = 0\n"

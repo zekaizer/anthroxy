@@ -5,6 +5,7 @@
 mod decode;
 mod error;
 mod fragments;
+mod images;
 mod message;
 mod models;
 mod params;
@@ -20,6 +21,7 @@ pub use decode::{DecodeError, decode};
 pub use error::{
     ErrorResponse, ErrorType, SHOULD_RETRY, answer_status, decode_error, encode_error, reword_error,
 };
+pub use images::{carries_image, images_refused};
 pub use message::encode as encode_message;
 pub use models::{ModelList, ModelObject, decode_models, encode_model, encode_models};
 pub use params::{RequestParams, params};

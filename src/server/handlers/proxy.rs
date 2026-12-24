@@ -13,7 +13,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::response::Response;
 use bytes::Bytes;
 use http::HeaderValue;
-use http::header::CONTENT_TYPE;
+use http::header::{CONTENT_TYPE, USER_AGENT};
 use http_body_util::LengthLimitError;
 
 use crate::activity::hints::{self, UpstreamFailure};
@@ -188,6 +188,18 @@ async fn handle(
         body_bytes = body.len(),
         "routed"
     );
+    let user_agent = parts.headers.get(USER_AGENT).and_then(|v| v.to_str().ok());
+    let images_refused = anthropic::images_refused(&requested_model, user_agent);
+    if !route.images && parts.uri.path() == "/v1/messages" && anthropic::carries_image(&body) {
+        return Err(RouterError::Refused {
+            backend: backend.name.clone(),
+            reason: format!(
+                "the request carries an image and `{}` is declared `images = false`; the client was told to send it without images",
+                route.id
+            ),
+            message: images_refused,
+        });
+    }
     let target = route.target();
     let body_rules = &route.dialect.body;
     let set_fields = body_rules.set_fields.resolve(&parts.headers);
