@@ -131,12 +131,12 @@ A 4xx/5xx from the backend keeps its status — that is what the transport said
 and what a retry policy reads — so a server that answers `500` with
 `invalid_api_key` reaches the client as HTTP 500 carrying
 `authentication_error`. The type and the status may disagree that way; the type
-is the more honest of the two. A context overflow is the one exception, below.
-The message is the backend's own, with nothing in front of it (ADR-0020). A
-failure inside the stream (connection lost, malformed frame, an error frame) is
-one `error` event carrying the same kind. `translate::refusal` decides the
-status and body the client gets for a backend's error response, whatever the
-backend's kind.
+is the more honest of the two. A context overflow and a refusal of images are
+the exceptions, below. The message is the backend's own, with nothing in front
+of it (ADR-0020). A failure inside the stream (connection lost, malformed frame,
+an error frame) is one `error` event carrying the same kind.
+`translate::refusal` decides the status and body the client gets for a
+backend's error response, whatever the backend's kind.
 
 A request over the model's context window is its own kind,
 `FailureKind::ContextExceeded`, recognised by both codecs from names or wording
@@ -168,6 +168,19 @@ not an Anthropic error document. Inside an `openai` backend's event stream the
 status is already out, so the overflow is one `error` event on a 200, with the
 message the document form carries. An `anthropic` backend's event stream is
 relayed as it came.
+
+A refusal of images is `FailureKind::ImagesRefused`, recognised by both codecs
+from the message alone, through the `IMAGES_REFUSED` table of
+`src/ir/images.rs`. The client gets HTTP 400, `x-should-retry: false` and a
+document the router writes, whose message is one of two sentences that make
+Claude Code leave the images out (`anthropic::images_refused`, ADR-0026). The
+sentence depends on the client's version, and it stands alone, so the backend's
+words go to the console and the body log only. The proxy handler writes the
+answer, since the codecs do not know the client; it writes the same one for a
+model declared `images = false`, before anything goes upstream. A refusal inside
+an event stream keeps the backend's words: Claude Code sends that request again
+without streaming, and the answer to that is the 400. A new server's wording is
+one row in the table.
 
 ## What the IR buys
 
