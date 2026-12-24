@@ -4,7 +4,8 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 
 use super::RequestId;
-use crate::anthropic::{DecodeError, ErrorResponse, ErrorType, PeekError};
+use crate::anthropic::{DecodeError, ErrorResponse, ErrorType, PeekError, encode_error};
+use crate::ir::{Failure, FailureKind};
 use crate::routing::Registry;
 use crate::text::{cut, short};
 use crate::upstream::UpstreamError;
@@ -73,6 +74,21 @@ impl RouterError {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+        }
+    }
+
+    /// A backend's `failure` that the client acts on. `images_refused` is what
+    /// the client reads when that is a refusal of images, whose words depend on
+    /// the client.
+    pub fn refused(backend: &str, failure: Failure, images_refused: &str) -> Self {
+        let message = match failure.kind {
+            FailureKind::ImagesRefused => images_refused.to_owned(),
+            _ => encode_error(&failure).error.message,
+        };
+        RouterError::Refused {
+            backend: backend.to_owned(),
+            reason: failure.message,
+            message,
         }
     }
 

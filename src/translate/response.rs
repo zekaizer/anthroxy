@@ -11,12 +11,12 @@ pub fn response(openai_body: &[u8], fallback_model: &str) -> Result<Vec<u8>, Res
 
 /// Completed Chat Completions body → the Messages event stream it stands
 /// for, for a client that asked for events and got a document. An error
-/// document reporting a context overflow is [`ResponseError::Backend`], since
-/// its status can still be chosen (ADR-0025); any other is an `error` event.
+/// document the client acts on is [`ResponseError::Backend`], since its status
+/// can still be chosen (ADR-0025, ADR-0026); any other is an `error` event.
 pub fn document_events(openai_body: &[u8], fallback_model: &str) -> Result<String, ResponseError> {
     let events = crate::openai::decode_response(openai_body)?;
     if let [Event::Error(failure)] = &events[..]
-        && failure.kind.overflow().is_some()
+        && failure.kind.client_acts()
     {
         return Err(ResponseError::Backend(failure.clone()));
     }

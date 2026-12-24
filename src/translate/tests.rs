@@ -325,6 +325,35 @@ fn an_anthropic_backends_overflow_is_reworded_and_answered_400() {
 }
 
 #[test]
+fn a_refusal_of_images_is_left_to_the_caller_on_a_400() {
+    for (kind, raw) in [
+        (
+            BackendKind::OpenAi,
+            r#"{"error":"Model does not support images. Please use a model that does."}"#,
+        ),
+        (
+            BackendKind::Anthropic,
+            r#"{"type":"error","error":{"type":"api_error","message":"m is not a multimodal model"}}"#,
+        ),
+    ] {
+        assert_eq!(
+            refusal(
+                kind,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                raw.as_bytes(),
+                "rtr_1"
+            )
+            .reply,
+            Some(Reply {
+                status: StatusCode::BAD_REQUEST,
+                body: ReplyBody::ForClient,
+            }),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn other_anthropic_errors_and_every_passthrough_response_are_left_to_relay_as_sent() {
     for (status, raw) in [
         (

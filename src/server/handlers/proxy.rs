@@ -367,7 +367,7 @@ async fn handle(
             None => (raw, content_type),
             Some(reply) => {
                 answered = reply.status;
-                if refusal.failure.kind.overflow().is_some() {
+                if refusal.failure.kind.client_acts() {
                     headers.insert(&anthropic::SHOULD_RETRY, HeaderValue::from_static("false"));
                 }
                 match reply.body {
@@ -376,6 +376,13 @@ async fn handle(
                     ReplyBody::Written(body) => {
                         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
                         (Bytes::from(body), Some("application/json".to_owned()))
+                    }
+                    ReplyBody::ForClient => {
+                        return Err(RouterError::refused(
+                            &backend.name,
+                            refusal.failure,
+                            &images_refused,
+                        ));
                     }
                 }
             }
@@ -436,6 +443,7 @@ async fn handle(
                     recorder,
                     exchange,
                     cut,
+                    &images_refused,
                 )
                 .await?;
                 headers.extend(overrides);

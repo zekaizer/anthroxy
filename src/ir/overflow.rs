@@ -39,13 +39,13 @@ pub fn context_overflow<'a>(
     names: impl IntoIterator<Item = &'a str>,
     message: &str,
 ) -> Option<Overflow> {
-    let says = names.into_iter().any(says_context_exceeded) || says_context_exceeded(message);
-    says.then(|| read(message))
+    let exceeded = |text: &str| says(text, CONTEXT_EXCEEDED);
+    (names.into_iter().any(exceeded) || exceeded(message)).then(|| read(message))
 }
 
 /// Text that marks a request over the model's context window in an error's
-/// names or its message, one entry per way a server words it. Matched with
-/// case and everything but ASCII letters and digits ignored, on both sides.
+/// names or its message, one entry per way a server words it; matched by
+/// [`says`].
 const CONTEXT_EXCEEDED: &[&str] = &[
     "context_length_exceeded",
     "exceed_context_size",
@@ -55,11 +55,13 @@ const CONTEXT_EXCEEDED: &[&str] = &[
     "context window exceeded",
 ];
 
-fn says_context_exceeded(text: &str) -> bool {
+/// Whether `text` holds one of `wordings`. Case and everything but ASCII
+/// letters and digits are ignored, on both sides.
+pub(super) fn says(text: &str, wordings: &[&str]) -> bool {
     let text = squashed(text);
-    CONTEXT_EXCEEDED
+    wordings
         .iter()
-        .any(|needle| text.contains(&squashed(needle)))
+        .any(|wording| text.contains(&squashed(wording)))
 }
 
 /// `text` lowercased, with only its ASCII letters and digits kept.

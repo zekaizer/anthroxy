@@ -724,6 +724,21 @@ fn a_context_overflow_is_recognised_by_its_name_or_its_words() {
 }
 
 #[test]
+fn a_refusal_of_images_is_recognised_whatever_status_it_came_with() {
+    let vllm = r#"{"object":"error","message":"m is not a multimodal model","type":"BadRequestError","code":400}"#;
+    let lm_studio = r#"{"error":"Model does not support images. Please use a model that does."}"#;
+    for raw in [vllm, lm_studio] {
+        for status in [Some(400), Some(404), Some(500), None] {
+            assert_eq!(
+                decode_error(status, raw.as_bytes()).kind,
+                FailureKind::ImagesRefused,
+                "{status:?} {raw}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_context_overflow_name_is_matched_whatever_its_case_and_separators() {
     let camel = r#"{"error":{"type":"ContextLengthExceeded","message":"x"}}"#;
     assert_eq!(

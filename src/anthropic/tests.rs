@@ -215,18 +215,19 @@ fn a_body_that_is_not_an_error_document_is_not_reworded() {
 }
 
 #[test]
-fn an_overflow_is_answered_400_whatever_status_it_came_with() {
-    let overflow = Failure::new(
+fn a_failure_the_client_acts_on_is_answered_400_whatever_status_it_came_with() {
+    for kind in [
         FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None }),
-        "too big",
-    );
-    for status in [200, 400, 413, 422, 500, 503] {
-        let upstream = StatusCode::from_u16(status).unwrap();
-        assert_eq!(
-            answer_status(&overflow, upstream),
-            StatusCode::BAD_REQUEST,
-            "{status}"
-        );
+        FailureKind::ImagesRefused,
+    ] {
+        for status in [200, 400, 413, 422, 500, 503] {
+            let upstream = StatusCode::from_u16(status).unwrap();
+            assert_eq!(
+                answer_status(&Failure::new(kind, "no"), upstream),
+                StatusCode::BAD_REQUEST,
+                "{kind:?} on {status}"
+            );
+        }
     }
     for (kind, status) in [
         (FailureKind::Authentication, 401),
@@ -240,6 +241,16 @@ fn an_overflow_is_answered_400_whatever_status_it_came_with() {
             upstream,
             "{kind:?} keeps {status}"
         );
+    }
+}
+
+#[test]
+fn a_refusal_of_images_is_decoded_from_its_wording() {
+    let vllm = r#"{"type":"error","error":{"type":"invalid_request_error","message":"m is not a multimodal model"}}"#;
+    for status in [Some(400), Some(500), None] {
+        let failure = decode_error(status, vllm.as_bytes());
+        assert_eq!(failure.kind, FailureKind::ImagesRefused);
+        assert_eq!(failure.message, "m is not a multimodal model");
     }
 }
 

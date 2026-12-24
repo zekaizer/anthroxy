@@ -50,16 +50,15 @@ the client does it itself.
   anything. One table of server wordings in `ir/` recognises it, for both
   codecs.
 - That answer is HTTP 400 with `x-should-retry: false` and an
-  `invalid_request_error` document the router writes. Its message is `<model>
-  does not support image input.`, with the model name the client sent, for
-  Claude Code 2.1.354 or later, and `Could not process image` for an earlier or
-  unknown client. It carries none of the backend's words, since the first
-  sentence works only alone. The console and the body log keep them.
+  `invalid_request_error` document the router writes. For Claude Code 2.1.354 or
+  later its message is `<model> does not support image input.`, with the model
+  name the client sent. For an earlier or unknown client it is
+  `Could not process image`. It carries none of the backend's words, since the
+  first sentence works only alone. The console and the body log keep them.
 - A refusal inside an `openai` backend's event stream stays an `error` event
   with the backend's words. Claude Code sends that request again without
   streaming and gets the answer above.
-- A `passthrough` backend's own responses are relayed as they came. The
-  declaration applies to its models too.
+- A `passthrough` backend's responses are relayed as they came.
 
 ## Consequences
 

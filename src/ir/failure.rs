@@ -18,6 +18,8 @@ pub enum FailureKind {
     /// The request does not fit the model's context window, with the sizes
     /// the origin gave.
     ContextExceeded(Overflow),
+    /// The model takes no images and the request holds some.
+    ImagesRefused,
     Authentication,
     Permission,
     NotFound,
@@ -47,6 +49,15 @@ impl FailureKind {
     /// body names is worth taking instead.
     pub fn is_unspecific(self) -> bool {
         self == FailureKind::Upstream
+    }
+
+    /// Whether Claude Code changes the request itself once it is told in words
+    /// it knows, so that sending the same request again is no use.
+    pub fn client_acts(self) -> bool {
+        matches!(
+            self,
+            FailureKind::ContextExceeded(_) | FailureKind::ImagesRefused
+        )
     }
 
     /// The sizes of a context overflow; `None` for every other kind.
