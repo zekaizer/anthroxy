@@ -7,6 +7,7 @@
 mod catalog;
 mod event;
 mod failure;
+mod images;
 mod message;
 mod overflow;
 mod request;
@@ -17,6 +18,7 @@ mod tests;
 pub use catalog::{Effort, Model};
 pub use event::{Event, StopReason, Usage};
 pub use failure::{Failure, FailureKind, MAX_MESSAGE_CHARS};
+pub use images::refuses_images;
 pub use message::{Block, Message};
 pub use overflow::{Overflow, context_overflow};
 pub use request::{

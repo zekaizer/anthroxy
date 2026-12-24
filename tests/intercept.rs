@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 
 use serde_json::{Value, json};
 use support::mock_upstream::{Received, echo, json_response};
-use support::router::{config_with_backend, messages_body};
+use support::router::{config_with_backend, image_body, messages_body};
 use support::{MockUpstream, TestRouter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -21,11 +21,16 @@ const SUBSCRIPTION: &str = "Bearer sk-ant-oat01-subscription";
 /// A router with a backend at `backend`, intercepting with a fresh CA in
 /// `ca_dir` and both hosts' origin at `origin`.
 async fn router(backend: &str, origin: &str, ca_dir: &Path) -> TestRouter {
+    router_with("", backend, origin, ca_dir).await
+}
+
+/// [`router`] with `smart` added to the `smart` model's table.
+async fn router_with(smart: &str, backend: &str, origin: &str, ca_dir: &Path) -> TestRouter {
     anthroxy::intercept::ca::init(ca_dir).unwrap();
     TestRouter::start(&config_with_backend(
         backend,
         &format!(
-            r#"
+            r#"{smart}
 [intercept]
 listen = "127.0.0.1:0"
 ca_dir = "{}"
@@ -151,6 +156,30 @@ async fn a_configured_model_takes_its_route_and_the_subscription_stays_behind() 
         Some("Bearer backend-secret-key"),
         "the backend's credential, not the subscription"
     );
+    assert!(origin.received().is_empty());
+}
+
+#[tokio::test]
+async fn an_image_for_a_model_that_takes_none_is_refused_here_too() {
+    let backend = MockUpstream::start(echo).await;
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router_with("images = false", &backend.url(), &origin.url(), ca.path()).await;
+    let res = client(&router, ca.path())
+        .post("https://api.anthropic.com/v1/messages?beta=true")
+        .header("authorization", SUBSCRIPTION)
+        .header("user-agent", "claude-cli/2.1.357 (external, cli)")
+        .json(&image_body("smart"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(
+        body["error"]["message"],
+        "smart does not support image input."
+    );
+    assert!(backend.received().is_empty());
     assert!(origin.received().is_empty());
 }
 

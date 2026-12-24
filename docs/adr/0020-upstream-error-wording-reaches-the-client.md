@@ -3,7 +3,8 @@
 ## Status
 
 accepted; for a context overflow, the message format and the relayed
-`x-should-retry` superseded by ADR-0025
+`x-should-retry` superseded by ADR-0025; for a refusal of images, the backend's
+message and `x-should-retry` reaching the client superseded by ADR-0026
 
 Supersedes ADR-0005's rule that an upstream Anthropic error message is prefixed
 with the backend and status and has `request_id` filled, and its consequence

@@ -4,7 +4,7 @@ use http::StatusCode;
 
 use crate::anthropic;
 use crate::config::BackendKind;
-use crate::ir::Failure;
+use crate::ir::{Failure, FailureKind};
 
 /// An error body from any backend as an IR failure, by the codec its kind
 /// calls for. The only place an error decoder is chosen; `status` is absent
@@ -24,7 +24,7 @@ pub struct Refusal {
     pub failure: Failure,
     /// `None` when the backend's status, body and headers go out as they came:
     /// a `passthrough` backend's response, and an `anthropic` backend's that
-    /// its codec does not read as a context overflow.
+    /// its codec does not read as a failure the client acts on.
     pub reply: Option<Reply>,
 }
 
@@ -44,6 +44,9 @@ pub enum ReplyBody {
     Reworded(Vec<u8>),
     /// An Anthropic error document the router wrote, `application/json`.
     Written(Vec<u8>),
+    /// Left to the caller: the words of a refusal of images depend on the
+    /// client ([`anthropic::images_refused`]).
+    ForClient,
 }
 
 /// The refusal a backend of `kind` sent as `status` and `raw`. `request_id`
@@ -53,6 +56,10 @@ pub fn refusal(kind: BackendKind, status: StatusCode, raw: &[u8], request_id: &s
     let failure = failure(kind, Some(status.as_u16()), raw);
     let reply = match kind {
         BackendKind::Passthrough => None,
+        _ if failure.kind == FailureKind::ImagesRefused => Some(Reply {
+            status: anthropic::answer_status(&failure, status),
+            body: ReplyBody::ForClient,
+        }),
         BackendKind::OpenAi => {
             let document = anthropic::encode_error(&failure).with_request_id(request_id);
             Some(Reply {

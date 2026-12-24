@@ -19,6 +19,8 @@ pub struct Route {
     /// Tokens of context the model accepts: `[[models]].context_window` for a
     /// configured route, the window the backend listed for a live one.
     pub context_window: Option<u64>,
+    /// `false` only when `[[models]].images` says the model takes none.
+    pub images: bool,
 }
 
 impl Route {
@@ -82,6 +84,7 @@ impl Registry {
                     &config.presets,
                 )),
                 context_window: m.context_window,
+                images: m.images.unwrap_or(true),
             })
             .collect();
         let mut by_name = HashMap::new();

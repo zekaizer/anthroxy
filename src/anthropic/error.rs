@@ -4,7 +4,7 @@ use http::{HeaderName, StatusCode};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::ir::{Failure, FailureKind, Overflow, context_overflow};
+use crate::ir::{Failure, FailureKind, Overflow, context_overflow, refuses_images};
 
 /// `error.type` values defined by the Anthropic API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -68,9 +68,9 @@ impl ErrorType {
     /// The type an IR failure is reported as.
     pub fn from_kind(kind: FailureKind) -> Self {
         match kind {
-            FailureKind::InvalidRequest | FailureKind::ContextExceeded(_) => {
-                ErrorType::InvalidRequestError
-            }
+            FailureKind::InvalidRequest
+            | FailureKind::ContextExceeded(_)
+            | FailureKind::ImagesRefused => ErrorType::InvalidRequestError,
             FailureKind::Authentication => ErrorType::AuthenticationError,
             FailureKind::Permission => ErrorType::PermissionError,
             FailureKind::NotFound => ErrorType::NotFoundError,
@@ -179,17 +179,19 @@ impl ErrorResponse {
 
 /// The header that tells Claude Code whether to send a refused request again.
 /// It sends a 400 again when the header says `true`, and compacts at once on a
-/// 5xx when it says `false`; a context overflow is answered with `false`.
+/// 5xx when it says `false`; a failure the client acts on
+/// ([`FailureKind::client_acts`]) is answered with `false`.
 pub static SHOULD_RETRY: HeaderName = HeaderName::from_static("x-should-retry");
 
 /// The status the client is answered with for `failure`, refused with
-/// `upstream`: kept, except for a context overflow, which takes the status of
-/// its error type (400) whatever the origin used. Claude Code compacts on that
-/// 400 at once, where a 5xx first goes through its retries.
+/// `upstream`: kept, except for a failure the client acts on, which takes the
+/// status of its error type (400) whatever the origin used. Claude Code acts on
+/// that 400 at once, where a 5xx first goes through its retries.
 pub fn answer_status(failure: &Failure, upstream: StatusCode) -> StatusCode {
-    match failure.kind {
-        FailureKind::ContextExceeded(_) => ErrorType::from_kind(failure.kind).status(),
-        _ => upstream,
+    if failure.kind.client_acts() {
+        ErrorType::from_kind(failure.kind).status()
+    } else {
+        upstream
     }
 }
 
@@ -203,9 +205,10 @@ pub fn encode_error(failure: &Failure) -> ErrorResponse {
 }
 
 /// An Anthropic error body as an IR failure: a context overflow when its type
-/// or message says so, with the sizes its message gives, otherwise the
-/// document's own type when it names one the API defines, the status
-/// otherwise. `status` is absent when the body did not arrive with one.
+/// or message says so, with the sizes its message gives, a refusal of images
+/// when its message says so, otherwise the document's own type when it names
+/// one the API defines, the status otherwise. `status` is absent when the body
+/// did not arrive with one.
 pub fn decode_error(status: Option<u16>, raw: &[u8]) -> Failure {
     let document: Option<Value> = serde_json::from_slice(raw).ok();
     let error = document.as_ref().and_then(|d| d.get("error"));
@@ -214,6 +217,7 @@ pub fn decode_error(status: Option<u16>, raw: &[u8]) -> Failure {
     let named = name.and_then(ErrorType::from_name).map(ErrorType::kind);
     let kind = match context_overflow(name, text.unwrap_or_default()) {
         Some(overflow) => FailureKind::ContextExceeded(overflow),
+        None if text.is_some_and(refuses_images) => FailureKind::ImagesRefused,
         None => named
             .or_else(|| status.map(FailureKind::from_status))
             .unwrap_or(FailureKind::Upstream),

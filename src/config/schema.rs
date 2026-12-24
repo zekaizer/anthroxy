@@ -412,6 +412,9 @@ pub struct ModelConfig {
     /// Tokens of context the model accepts, as the operator declares it.
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// `false` when the model takes no images; unset is `true`.
+    #[serde(default)]
+    pub images: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -92,6 +92,52 @@ pub fn messages_body(model: &str) -> Value {
     })
 }
 
+/// A [`messages_body`] whose conversation holds an image a tool returned.
+pub fn image_body(model: &str) -> Value {
+    let mut body = messages_body(model);
+    body["messages"] = json!([
+        {"role": "user", "content": "look at shot.png"},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "shot.png"}}
+        ]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        ]}]}
+    ]);
+    body
+}
+
+/// Sends `body` once as a Claude Code that knows a model's refusal of images
+/// and once as one that does not, and checks that each is refused in the words
+/// it acts on (ADR-0026). `case` names the backend's answer in a failure.
+pub async fn assert_images_refused(router: &TestRouter, body: &Value, case: &str) {
+    let model = body["model"].as_str().unwrap();
+    for (agent, message) in [
+        (
+            "claude-cli/2.1.354 (external, cli)",
+            format!("{model} does not support image input."),
+        ),
+        (
+            "claude-cli/2.1.353 (external, cli)",
+            "Could not process image".to_owned(),
+        ),
+    ] {
+        let res = router
+            .post("/v1/messages?beta=true", body)
+            .header("user-agent", agent)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 400, "{case}, {agent}");
+        assert_eq!(res.headers()["x-should-retry"], "false");
+        assert_eq!(res.headers()["x-anthroxy-backend"], "mock");
+        assert_eq!(res.headers()["content-type"], "application/json");
+        let document: Value = res.json().await.unwrap();
+        assert_eq!(document["error"]["type"], "invalid_request_error");
+        assert_eq!(document["error"]["message"], message, "{case}, {agent}");
+    }
+}
+
 /// `data[].id` of a model list.
 pub fn model_ids(list: &Value) -> Vec<String> {
     list["data"]

@@ -187,6 +187,8 @@ credential = { kind = "none" }
 #                  names so its background requests land on your backend
 #   context_window tokens of context the model accepts (optional); Claude
 #                  Code is told a window from 100000 tokens up
+#   images         false for a model that takes no images (optional); Claude
+#                  Code is then told to leave them out
 # ---------------------------------------------------------------------------
 
 [[models]]
@@ -196,6 +198,7 @@ upstream_model = "gemma-4-e2b-it-qat"
 display_name = "Local (LM Studio)"
 aliases = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
 # context_window = 262144
+# images = false
 
 # [[models]]
 # id = "qwen"

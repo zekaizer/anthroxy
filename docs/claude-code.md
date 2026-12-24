@@ -135,6 +135,40 @@ above, with the backend's sentence in parentheses
 vLLM-style refusal on HTTP 500 left no gap over 0.1 s between Claude Code's
 requests.
 
+## Images on a model that takes none
+
+Claude Code sends every image in the conversation again with each request, and
+with the summary request of `/compact`. A model that takes no images therefore
+refuses every turn after the first image, until the client leaves the images
+out. It does so only for a refusal it can read, measured on 2.1.353 and 2.1.357
+with a backend that refuses any request holding an image:
+
+| The whole message of the 400 | 2.1.353 | 2.1.357 |
+| --- | --- | --- |
+| `<name> does not support image input.` | every turn fails | goes on without images |
+| the same with anything after it | not measured | every turn fails |
+| `Could not process image` | goes on without images | goes on without images |
+| `<model> is not a multimodal model` (vLLM) | every turn fails | every turn fails |
+| `image input is not supported - hint: …` (llama.cpp) | every turn fails | every turn fails |
+| `Model does not support images. Please use a model that does.` (LM Studio) | every turn fails | every turn fails |
+
+The first sentence came with 2.1.354 (changelog). After it, Claude Code tells
+the user `This model can't read images. Switch models to use them.` and sends
+that model no image until the conversation is compacted; the next image after
+that is refused once more. A model selected later gets an image the user
+attached, or one another model has already seen. An image that a tool returned
+to the model that refused it does not come back. After
+`Could not process image` no model gets the images again, and each new image is
+refused once more.
+
+The router answers with one of these two sentences, by the version in
+`User-Agent`, when a model is declared `images = false`
+([Configuration](configuration.md#models)) or its backend refuses images in
+words the router knows ([Translation](translation.md#errors)).
+
+To free a session stuck behind a router that does neither, select a model that
+takes images, run `/compact`, and switch back (measured on both versions).
+
 ## MCP tools: sent up front, or loaded on demand
 
 Claude Code defers MCP tool definitions — sending a small `ToolSearch` tool and

@@ -7,7 +7,9 @@ use axum::response::Response;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
-use support::router::{TOKEN, config_with_backend, messages_body, model_ids};
+use support::router::{
+    TOKEN, assert_images_refused, config_with_backend, image_body, messages_body, model_ids,
+};
 use support::{MockUpstream, TestRouter};
 
 #[tokio::test]
@@ -1355,6 +1357,9 @@ async fn upstream_error_body_is_relayed_unchanged() {
 /// vLLM's Messages endpoint refusing a prompt over the context window.
 const VLLM_OVERFLOW: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"This model's maximum context length is 8192 tokens. However, your prompt contains 9000 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt."}}"#;
 
+/// vLLM's Messages endpoint serving a model without a vision tower.
+const VLLM_NO_IMAGES: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"mock-fast-v1 is not a multimodal model"}}"#;
+
 /// The message of the `invalid_request_error` document `res` carries.
 async fn error_message(res: reqwest::Response) -> String {
     let body: Value = res.json().await.unwrap();
@@ -1563,8 +1568,12 @@ async fn an_anthropic_backends_body_that_is_no_error_document_keeps_its_status()
 }
 
 #[tokio::test]
-async fn a_passthrough_backends_overflow_keeps_its_status_and_bytes() {
-    for status in [400, 500] {
+async fn a_passthrough_backends_refusal_keeps_its_status_and_bytes() {
+    for (status, words) in [
+        (400, VLLM_OVERFLOW),
+        (500, VLLM_OVERFLOW),
+        (500, VLLM_NO_IMAGES),
+    ] {
         let upstream = MockUpstream::start(move |req| {
             if req.path_and_query.starts_with("/v1/models") {
                 json_response(
@@ -1584,7 +1593,7 @@ async fn a_passthrough_backends_overflow_keeps_its_status_and_bytes() {
                     .status(status)
                     .header("content-type", "application/json")
                     .header("x-should-retry", "true")
-                    .body(Body::from(VLLM_OVERFLOW))
+                    .body(Body::from(words))
                     .unwrap()
             }
         })
@@ -1596,14 +1605,14 @@ async fn a_passthrough_backends_overflow_keeps_its_status_and_bytes() {
             .header("authorization", "Bearer sk-ant-oat01-test")
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
-            .body(messages_body("claude-opus-4-5").to_string())
+            .body(image_body("claude-opus-4-5").to_string())
             .send()
             .await
             .unwrap();
         assert_eq!(res.status(), status);
         assert!(res.headers().get("x-anthroxy-backend").is_none());
         assert_eq!(res.headers()["x-should-retry"], "true");
-        assert_eq!(res.text().await.unwrap(), VLLM_OVERFLOW);
+        assert_eq!(res.text().await.unwrap(), words);
     }
 }
 
@@ -2121,4 +2130,38 @@ async fn a_header_command_is_not_told_the_userinfo_of_the_backend_url() {
         upstream.last().header("x-gw-url"),
         Some(format!("{}/v1/messages", upstream.url()).as_str())
     );
+}
+
+#[tokio::test]
+async fn an_image_for_a_model_that_takes_none_is_refused_without_the_backend() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "images = false")).await;
+    assert_images_refused(&router, &image_body("smart"), "declared").await;
+    assert!(upstream.received().is_empty());
+}
+
+#[tokio::test]
+async fn only_a_messages_request_with_an_image_for_that_model_is_refused() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "images = false")).await;
+    for (path, body) in [
+        ("/v1/messages", messages_body("smart")),
+        ("/v1/messages", image_body("fast")),
+        ("/v1/messages/count_tokens", image_body("smart")),
+    ] {
+        let sent = upstream.received().len();
+        let res = router.post(path, &body).send().await.unwrap();
+        assert_eq!(res.status(), 200, "{path} {}", body["model"]);
+        assert_eq!(upstream.received().len(), sent + 1);
+    }
+}
+
+#[tokio::test]
+async fn an_anthropic_backends_refusal_of_images_is_worded_for_the_client() {
+    for status in [400, 500] {
+        let upstream = refusing(status, VLLM_NO_IMAGES).await;
+        let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+        let case = format!("HTTP {status}");
+        assert_images_refused(&router, &image_body("fast"), &case).await;
+    }
 }

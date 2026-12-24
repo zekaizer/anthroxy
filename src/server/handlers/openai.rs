@@ -50,7 +50,8 @@ pub fn prepare(
 /// successful upstream response: a translated event stream, or a message
 /// document from a body the backend answered whole. The recorder sees the
 /// backend's bytes in every case; the exchange sees what the client gets and
-/// is taken only once a body exists.
+/// is taken only once a body exists. `images_refused` is what the client reads
+/// when the backend refused images.
 #[allow(clippy::too_many_arguments)]
 pub async fn body(
     upstream: UpstreamResponse,
@@ -62,6 +63,7 @@ pub async fn body(
     recorder: Option<Recorder>,
     exchange: &mut Option<Exchange>,
     cut: tokio::sync::watch::Receiver<bool>,
+    images_refused: &str,
 ) -> Result<(HeaderMap, Body), RouterError> {
     let mut headers = HeaderMap::new();
     let status = upstream.response.status().as_u16();
@@ -86,11 +88,8 @@ pub async fn body(
         "response body complete"
     );
     let bad = |error: ResponseError| match error {
-        ResponseError::Backend(failure) if failure.kind.overflow().is_some() => {
-            RouterError::ContextExceeded {
-                backend: backend.to_owned(),
-                failure,
-            }
+        ResponseError::Backend(failure) if failure.kind.client_acts() => {
+            RouterError::refused(backend, failure, images_refused)
         }
         other => RouterError::BadUpstreamResponse {
             backend: backend.to_owned(),

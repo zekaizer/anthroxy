@@ -40,7 +40,7 @@ backend's response headers, `retry-after` and `x-should-retry` included, are
 relayed for every backend kind; only hop-by-hop headers and `content-length`
 are dropped.
 
-A context overflow is the exception (ADR-0025). When the router reads one in an
+A context overflow is one exception (ADR-0025). When the router reads one in an
 `openai` or `anthropic` backend's error response, or in an `openai` backend's
 2xx error document whether the request streamed or not, the client gets HTTP
 400 and `x-should-retry: false`, whatever the backend sent. The message starts
@@ -53,6 +53,15 @@ from an `anthropic` backend that is not an Anthropic error document keeps its
 bytes and `content-type`. Inside an `openai` backend's event stream the
 overflow is an `error` event with the same message, on a 200. An `anthropic`
 backend's event stream is relayed as it came.
+
+A refusal of images is the other exception (ADR-0026). A `/v1/messages` request
+that holds an image, for a model declared `images = false`, is refused by the
+router itself, and so is one that an `openai` or `anthropic` backend refuses in
+words the router knows. The client gets HTTP 400, `x-should-retry: false` and
+the message `<model> does not support image input.`, or
+`Could not process image` when its `User-Agent` does not name Claude Code
+2.1.354 or later. The backend's own words are in the console. Inside an `openai`
+backend's event stream the refusal is an `error` event with the backend's words.
 
 With `[intercept]`, a second listener accepts `CONNECT` and plain-HTTP
 requests in absolute form, which it forwards to their host unread (a head

@@ -15,7 +15,7 @@ use support::mock_upstream::{echo, json_response};
 use support::openai::{
     chunk, completion, config_with_openai_backend, events, frame, sse_response, usage_and_done,
 };
-use support::router::{TOKEN, config_with_backend, messages_body};
+use support::router::{TOKEN, assert_images_refused, config_with_backend, messages_body};
 use support::{MockUpstream, TestRouter};
 
 fn claude_code_request(stream: bool) -> Value {
@@ -1553,5 +1553,54 @@ credential = {{ kind = "static", value = "xai-oauth-token" }}
     assert_eq!(
         received.header("authorization"),
         Some("Bearer xai-oauth-token")
+    );
+}
+
+/// LM Studio serving a model without vision.
+const LM_STUDIO_NO_IMAGES: &str =
+    r#"{"error":"Model does not support images. Please use a model that does."}"#;
+
+#[tokio::test]
+async fn an_openai_backends_refusal_of_images_is_worded_for_the_client() {
+    for (status, stream) in [
+        (400, true),
+        (400, false),
+        (500, true),
+        (200, true),
+        (200, false),
+    ] {
+        let upstream = refusing(status, LM_STUDIO_NO_IMAGES).await;
+        let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+        let mut request = claude_code_request(stream);
+        request["model"] = json!("claude-haiku-4-5");
+        let case = format!("HTTP {status}, stream {stream}");
+        assert_images_refused(&router, &request, &case).await;
+    }
+}
+
+#[tokio::test]
+async fn a_streamed_refusal_of_images_keeps_the_backends_words() {
+    let upstream = MockUpstream::start(|_| {
+        sse_response(
+            vec![frame(&json!({"error": {"message": "Model does not support images. Please use a model that does."}}))],
+            Duration::ZERO,
+        )
+    })
+    .await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(true))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let text = res.text().await.unwrap();
+    let all = events(&text);
+    let (name, event) = all.last().unwrap();
+    assert_eq!(name, "error");
+    assert_eq!(event["error"]["type"], "invalid_request_error");
+    assert_eq!(
+        event["error"]["message"],
+        "Model does not support images. Please use a model that does."
     );
 }

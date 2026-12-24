@@ -70,6 +70,7 @@ upstream_model = "Qwen/Qwen3.5-32B"          # what vLLM calls it (default: id)
 display_name = "Qwen 3.5 32B"                # /model picker label (default: id)
 aliases = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
 context_window = 262144                      # tokens of context it accepts (optional)
+images = false                               # it takes no images (default: true)
 # mid_conversation_system = "merge"           # overrides the backend's (openai kind only)
 
 [[models]]
@@ -285,6 +286,15 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   compacts only after its backend refuses. Once one does, the variable is left
   out, so a session that has only the variables compacts by itself at the
   largest declared window. ADR-0024 records why the window is declared here.
+- `images = false` declares that a model takes no images. Without it, one image
+  in the conversation can stop the session: Claude Code sends the image again
+  with every turn and with `/compact`, and the backend refuses each time. With
+  it, the router refuses a `/v1/messages` request that holds an image, before
+  the backend sees it, in words that make Claude Code leave the images out and
+  send the request again. Claude Code 2.1.354 and later tells the user that the
+  model cannot read images, and sends images the user attached to a model
+  selected later. An earlier version removes them from the conversation for
+  good. ADR-0026 records what each version does.
 
 ### Credentials
 
