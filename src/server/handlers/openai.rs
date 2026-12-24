@@ -10,6 +10,7 @@ use http::{HeaderMap, HeaderValue};
 use tracing::Span;
 
 use crate::activity::Exchange;
+use crate::anthropic;
 use crate::body_field::BodyField;
 use crate::observability::Recorder;
 use crate::openai::ResponseError;
@@ -87,9 +88,11 @@ pub async fn body(
     );
     let bad = |error: ResponseError| match error {
         ResponseError::Backend(failure) if failure.kind.overflow().is_some() => {
-            RouterError::ContextExceeded {
+            let message = anthropic::encode_error(&failure).error.message;
+            RouterError::Refused {
                 backend: backend.to_owned(),
-                failure,
+                reason: message.clone(),
+                message,
             }
         }
         other => RouterError::BadUpstreamResponse {

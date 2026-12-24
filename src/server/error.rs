@@ -5,7 +5,6 @@ use http::StatusCode;
 
 use super::RequestId;
 use crate::anthropic::{DecodeError, ErrorResponse, ErrorType, PeekError};
-use crate::ir::Failure;
 use crate::routing::Registry;
 use crate::text::{cut, short};
 use crate::upstream::UpstreamError;
@@ -44,11 +43,16 @@ pub enum RouterError {
         cut(detail, 200)
     )]
     BadUpstreamResponse { backend: String, detail: String },
-    /// A 2xx body from an `openai` backend that is an error document reporting
-    /// a context overflow, answered as an overflow is anywhere else (ADR-0025).
-    /// Its text is cut; the response body carries the whole message.
-    #[error("{}", cut(&crate::anthropic::encode_error(.failure).error.message, 300))]
-    ContextExceeded { backend: String, failure: Failure },
+    /// A request Claude Code changes and sends again once it reads `message`,
+    /// which is the whole message of the response; sending the same request
+    /// again would be refused again (ADR-0025). `reason` is what the operator
+    /// reads in the log and the console, cut.
+    #[error("{}", cut(reason, 300))]
+    Refused {
+        backend: String,
+        reason: String,
+        message: String,
+    },
     /// An intercepted request could not be relayed to its host (ADR-0023).
     #[error("cannot reach {host}: {}", cut(detail, 300))]
     Forward { host: String, detail: String },
@@ -78,9 +82,9 @@ impl RouterError {
             RouterError::BadRequest(_)
             | RouterError::BodyRead(_)
             | RouterError::BodyTimeout(_)
-            | RouterError::Translate { .. } => ErrorType::InvalidRequestError,
+            | RouterError::Translate { .. }
+            | RouterError::Refused { .. } => ErrorType::InvalidRequestError,
             RouterError::BodyTooLarge { .. } => ErrorType::RequestTooLarge,
-            RouterError::ContextExceeded { failure, .. } => ErrorType::from_kind(failure.kind),
             RouterError::UnknownModel { .. }
             | RouterError::NoRoute { .. }
             | RouterError::NotOnOpenAi { .. } => ErrorType::NotFoundError,
@@ -121,7 +125,7 @@ impl RouterError {
             | RouterError::Translate { backend, .. }
             | RouterError::NotOnOpenAi { backend, .. }
             | RouterError::BadUpstreamResponse { backend, .. }
-            | RouterError::ContextExceeded { backend, .. } => Some(backend),
+            | RouterError::Refused { backend, .. } => Some(backend),
             _ => None,
         }
     }
@@ -129,9 +133,7 @@ impl RouterError {
     pub fn into_response(self, request_id: &RequestId) -> Response {
         let status = self.status();
         let message = match &self {
-            RouterError::ContextExceeded { failure, .. } => {
-                crate::anthropic::encode_error(failure).error.message
-            }
+            RouterError::Refused { message, .. } => message.clone(),
             other => other.to_string(),
         };
         let body =
@@ -143,7 +145,7 @@ impl RouterError {
                 crate::upstream::header_value(backend),
             );
         }
-        if let RouterError::ContextExceeded { .. } = self {
+        if let RouterError::Refused { .. } = self {
             response.headers_mut().insert(
                 crate::anthropic::SHOULD_RETRY.clone(),
                 http::HeaderValue::from_static("false"),
@@ -158,18 +160,16 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_context_overflow_document_is_a_400_with_the_sized_wording() {
-        use crate::ir::{FailureKind, Overflow};
-        let error = RouterError::ContextExceeded {
+    async fn a_refusal_is_a_400_with_its_whole_message_and_no_retry() {
+        let message = format!("prompt is too long: {}", "w".repeat(3000));
+        let error = RouterError::Refused {
             backend: "lm".to_owned(),
-            failure: Failure::new(
-                FailureKind::ContextExceeded(Overflow::Prompt {
-                    tokens: 9000,
-                    limit: 8192,
-                }),
-                "request (9000 tokens) exceeds the available context size (8192 tokens)",
-            ),
+            reason: format!("line one\n{message}"),
+            message: message.clone(),
         };
+        let text = error.to_string();
+        assert!(!text.contains('\n'), "{text}");
+        assert!(text.len() < 1000, "{} chars", text.len());
         let response = error.into_response(&RequestId("rtr_1".to_owned()));
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(response.headers()["x-anthroxy-backend"], "lm");
@@ -179,36 +179,8 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["error"]["type"], "invalid_request_error");
-        assert_eq!(
-            body["error"]["message"],
-            "prompt is too long: 9000 tokens > 8192 maximum (request (9000 tokens) exceeds the available context size (8192 tokens))"
-        );
+        assert_eq!(body["error"]["message"], message);
         assert_eq!(body["request_id"], "rtr_1");
-    }
-
-    #[tokio::test]
-    async fn a_long_overflow_message_is_cut_in_the_text_and_whole_in_the_body() {
-        use crate::ir::{FailureKind, Overflow};
-        let words = format!("line one\n{}", "w".repeat(3000));
-        let error = RouterError::ContextExceeded {
-            backend: "lm".to_owned(),
-            failure: Failure::new(
-                FailureKind::ContextExceeded(Overflow::Unmeasured { limit: None }),
-                words.clone(),
-            ),
-        };
-        let text = error.to_string();
-        assert!(!text.contains('\n'), "{text}");
-        assert!(text.len() < 1000, "{} chars", text.len());
-        let response = error.into_response(&RequestId("rtr_1".to_owned()));
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            body["error"]["message"],
-            format!("prompt is too long: {words}")
-        );
     }
 
     #[test]
