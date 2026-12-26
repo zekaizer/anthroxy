@@ -2182,7 +2182,7 @@ function interceptSetup(data, status, failed) {
       launcher,
       h("p", { class: "note" }, "Or for every session, in ", h("code", null, "~/.claude/settings.json"),
         " on this machine (for a desktop app's SSH session, on that remote machine):"),
-      snippet(JSON.stringify({ env: data.env }, null, 2)));
+      snippet(JSON.stringify(data.settings, null, 2)));
 
   const model = status.models[0] ? status.models[0].id : "<id>";
   const routed = seen.requests.routed

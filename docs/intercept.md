@@ -25,17 +25,23 @@ listen = "127.0.0.1:8788"                # the default; see below for a LAN addr
 ```sh
 anthroxy intercept init                  # ca.pem, and ca.key owner-only, in ca_dir
 systemctl --user restart anthroxy        # the listener is bound at start
-anthroxy env --intercept --format json   # HTTPS_PROXY and NODE_EXTRA_CA_CERTS
+anthroxy env --intercept --format json   # the settings: proxy, CA, model windows
 ```
 
-Put the printed `env` object in `~/.claude/settings.json`, or in a folder's
-`.claude/settings.local.json` for that folder only. Claude Code refuses these
-two variables from settings committed to a repository. Sessions started
-afterwards go through the router. To try it without touching settings,
-`anthroxy claude --intercept [claude arguments]` starts one session with the
-two variables, after checking that the listener answers and the CA exists; it
-leaves out the gateway variables a shell may have kept from `anthroxy env`,
-which would take the session off the subscription.
+Merge the printed object into `~/.claude/settings.json`, or into a folder's
+`.claude/settings.local.json` for that folder only. Claude Code refuses the two
+variables under `env`, `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS`, from settings
+committed to a repository. Sessions started afterwards go through the router.
+To try it without touching settings, `anthroxy claude --intercept [claude
+arguments]` starts one session with the same settings, after checking that the
+listener answers and the CA exists; it leaves out the gateway variables a shell
+may have kept from `anthroxy env`, which would take the session off the
+subscription.
+
+`modelSettings` is there when a model declares a `context_window` of at least
+100000 ([Configuration](configuration.md#models)). Without its entry Claude Code
+takes a local model for a 1M one, and compacts only after the backend has
+refused the conversation. Only the ids it names are affected.
 
 The router reads `ca.key` at start and fails to start without it. It installs
 nothing in any trust store: Claude Code trusts the CA through

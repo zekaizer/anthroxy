@@ -1587,7 +1587,7 @@ fn claude_intercept_starts_with_the_proxy_and_drops_gateway_variables() {
     let ca = dir.path().join("intercept");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let extra = format!(
-        "[intercept]\nlisten = \"{}\"\nca_dir = {}\n",
+        "context_window = 262144\n[intercept]\nlisten = \"{}\"\nca_dir = {}\n",
         listener.local_addr().unwrap(),
         toml::Value::String(ca.display().to_string())
     );
@@ -1638,7 +1638,12 @@ fn claude_intercept_starts_with_the_proxy_and_drops_gateway_variables() {
         stdout.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS=<unset>\n"),
         "{stdout}"
     );
-    assert!(stdout.ends_with("arg=--resume\n"), "{stdout}");
+    assert!(
+        stdout.ends_with(
+            "arg=--settings\narg={\"modelSettings\":{\"smart\":{\"autoCompactWindow\":262144}}}\narg=--resume\n"
+        ),
+        "{stdout}"
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("subscription"));
 }
 

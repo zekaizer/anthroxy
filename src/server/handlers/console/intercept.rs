@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{error, live};
 use crate::anthropic::ErrorType;
@@ -29,14 +29,7 @@ pub async fn intercept(
         return live(&json!({"configured": false}));
     };
     let config = snapshot.config.intercept.as_ref();
-    let env: Map<String, Value> = ClientEnv::intercept(&snapshot.config)
-        .map(|env| {
-            env.vars()
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), Value::String(value.clone())))
-                .collect()
-        })
-        .unwrap_or_default();
+    let settings = ClientEnv::intercept(&snapshot.config).map(|env| env.settings());
     live(&json!({
         "configured": true,
         "listen": runtime.listen.to_string(),
@@ -55,7 +48,7 @@ pub async fn intercept(
         },
         "leaves": runtime.authority.leaves(),
         "seen": runtime.monitor.seen(),
-        "env": env,
+        "settings": settings,
         "launcher": client_env::launcher(app.config_path().as_deref(), true),
     }))
 }

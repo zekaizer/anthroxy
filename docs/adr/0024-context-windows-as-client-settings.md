@@ -2,7 +2,8 @@
 
 ## Status
 
-accepted
+accepted; that the intercepting listener's settings carry no window superseded
+by ADR-0029
 
 ## Context
 

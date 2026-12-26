@@ -786,7 +786,7 @@ async fn the_console_reports_what_the_listener_saw() {
     assert_eq!(body["ca"]["sha256"], hex.join(":"));
     assert_eq!(body["leaves"][0]["host"], "api.anthropic.com");
     assert!(
-        body["env"]["HTTPS_PROXY"]
+        body["settings"]["env"]["HTTPS_PROXY"]
             .as_str()
             .unwrap()
             .starts_with("http://")
@@ -1182,6 +1182,29 @@ async fn a_peer_outside_the_allow_list_is_refused_until_a_reload_lets_it_in() {
     assert!(
         from_own().await.starts_with("HTTP/1.1 200"),
         "let in on the next connection"
+    );
+}
+
+#[tokio::test]
+async fn the_console_gives_the_settings_with_the_declared_windows() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router_with(
+        "context_window = 262144",
+        "http://127.0.0.1:9",
+        "http://127.0.0.1:9",
+        ca.path(),
+    )
+    .await;
+
+    let body: Value = console(&router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        body["settings"]["modelSettings"],
+        json!({"smart": {"autoCompactWindow": 262144}})
     );
 }
 
