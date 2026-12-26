@@ -121,8 +121,12 @@ even where it is trusted.
   Code with `HTTPS_PROXY` and `HTTP_PROXY` both set to the system proxy's
   address and `NODE_USE_SYSTEM_CA=1`, so such a session goes through the
   listener with no settings of its own. Commands it runs inherit
-  `HTTP_PROXY` too; their plain HTTP is forwarded as above. An SSH
-  session gets neither variable; the remote machine's settings decide.
+  `HTTP_PROXY` too; their plain HTTP is forwarded as above. Model windows are
+  not part of that: put the `modelSettings` object alone into
+  `~/.claude/settings.json` on the desktop's machine (measured on Windows with
+  desktop app 20.3155.1: `/context` then showed a local model against its
+  declared window). An SSH session gets neither variable; the remote machine's
+  settings decide.
 
 ## The kill switch
 
