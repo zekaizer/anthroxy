@@ -2168,21 +2168,36 @@ function interceptSetup(data, status, failed) {
   }
 
   const apiTerminated = seen.connections.terminated["api.anthropic.com"] || 0;
+  // A connection is counted before the client has judged the certificate, and
+  // Node judges it after the handshake: only a request says it was accepted.
+  const apiServed = (seen.requests.relayed["api.anthropic.com"] || 0) + seen.requests.routed;
   // Both ways in stay on the page once one worked: the launcher is how a
-  // further session is started without the settings.
+  // further session is started without the settings, and the settings change
+  // with [[models]].
   const launcher = [
     h("p", { class: "note" }, "One session at a time, without touching settings; it checks the listener and the CA first, and whatever follows goes to claude:"),
     snippet(data.launcher),
   ];
-  const claudeCode = apiTerminated
-    ? setupStep("done", "Claude Code",
-      h("p", { class: "note" }, `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com terminated here since the router started.`),
-      launcher)
-    : setupStep("todo", "Point Claude Code at it",
+  const settings = [
+    h("p", { class: "note" }, "Or for every session, in ", h("code", null, "~/.claude/settings.json"),
+      " on this machine (for a desktop app's SSH session, on that remote machine):"),
+    snippet(JSON.stringify(data.settings, null, 2)),
+  ];
+  let claudeCode;
+  if (apiServed) {
+    claudeCode = setupStep("done", "Claude Code",
+      h("p", { class: "note" }, `${fmt.int(apiServed)} request(s) to api.anthropic.com came through here since the router started.`),
       launcher,
-      h("p", { class: "note" }, "Or for every session, in ", h("code", null, "~/.claude/settings.json"),
-        " on this machine (for a desktop app's SSH session, on that remote machine):"),
-      snippet(JSON.stringify(data.settings, null, 2)));
+      h("details", null, h("summary", null, "Settings for every session, model windows included"), settings));
+  } else if (apiTerminated) {
+    claudeCode = setupStep("check", "Claude Code",
+      h("p", { class: "note" },
+        `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com ended here without a request, as they do when the client does not trust the certificate: `,
+        h("code", null, "NODE_EXTRA_CA_CERTS"), " has to name this router's ca.pem."),
+      launcher, settings);
+  } else {
+    claudeCode = setupStep("todo", "Point Claude Code at it", launcher, settings);
+  }
 
   const model = status.models[0] ? status.models[0].id : "<id>";
   const routed = seen.requests.routed
