@@ -2249,9 +2249,10 @@ function interceptContent(data, status, reload) {
     if (on && !confirm("Tunnel every host untouched? Sessions on a [[models]] model fail until it is on again; Anthropic's models keep working.")) return;
     act(toggle, "/api/intercept/switch", "POST", { on: !on });
   });
-  const refused = data.switch.refused_hosts.map((host) => h("tr", null,
+  const refused = data.switch.refused.map(({ host, peer }) => h("tr", null,
     h("td", { class: "mono" }, host),
-    h("td", { class: "note" }, "A client refused the certificate; tunnelled until the router restarts.")));
+    h("td", { class: "mono" }, peer),
+    h("td", { class: "note" }, "It refused the certificate; tunnelled for this address until the router restarts.")));
   const clear = h("button", { type: "button", class: "small" }, "Terminate them again");
   clear.addEventListener("click", () => act(clear, "/api/intercept/refused", "DELETE"));
 
@@ -2309,7 +2310,7 @@ function interceptContent(data, status, reload) {
         h("span", { class: "note" }, on
           ? "api.anthropic.com and claude.ai are terminated; open connections close within a second of turning it off."
           : "Nothing is terminated; the router only tunnels.")),
-      refused.length ? [table(["Host", "Why"], refused), clear] : null),
+      refused.length ? [table(["Host", "Client", "Why"], refused), clear] : null),
     panel("Listener", null, cards),
     panel("Model lists", null,
       h("p", { class: "note" }, "The [[models]] rows each picker gains, from its last answer."),

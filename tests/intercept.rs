@@ -768,7 +768,7 @@ async fn the_console_reports_what_the_listener_saw() {
     assert_eq!(body["configured"], true);
     assert_eq!(body["listen"], router.intercept.unwrap().to_string());
     assert_eq!(body["switch"]["on"], true);
-    assert_eq!(body["switch"]["refused_hosts"], json!([]));
+    assert_eq!(body["switch"]["refused"], json!([]));
     assert_eq!(body["allow"], json!([]));
     let seen = &body["seen"];
     assert_eq!(seen["connections"]["terminated"]["api.anthropic.com"], 1);
@@ -956,7 +956,7 @@ async fn the_console_says_when_the_switch_or_the_certificate_cannot_be_reached()
 }
 
 #[tokio::test]
-async fn the_console_counts_every_outcome_and_clears_refused_hosts() {
+async fn the_console_counts_every_outcome() {
     let backend = MockUpstream::start(echo).await;
     let origin =
         MockUpstream::start(
@@ -997,14 +997,6 @@ async fn the_console_counts_every_outcome_and_clears_refused_hosts() {
         .await
         .unwrap();
     reqwest::get(format!("http://{proxy}/")).await.unwrap();
-    // A client that does not trust the CA ends the handshake with an alert.
-    let untrusting = reqwest::Client::builder()
-        .proxy(reqwest::Proxy::all(format!("http://{proxy}")).unwrap())
-        .tls_built_in_root_certs(true)
-        .build()
-        .unwrap();
-    assert!(untrusting.get("https://claude.ai/").send().await.is_err());
-
     let body: Value = console(&router, "/api/intercept")
         .await
         .json()
@@ -1014,11 +1006,62 @@ async fn the_console_counts_every_outcome_and_clears_refused_hosts() {
     let seen = &body["seen"];
     assert_eq!(seen["connections"]["plain"], 1);
     assert_eq!(seen["connections"]["rejected"], 1);
-    assert_eq!(seen["connections"]["handshake_failed"], 1);
     assert_eq!(seen["lists"]["bootstrap"]["result"], "unchanged");
     assert_eq!(seen["lists"]["app_start"]["result"], "status");
     assert_eq!(seen["lists"]["app_start"]["status"], 503);
-    assert_eq!(body["switch"]["refused_hosts"], json!(["claude.ai"]));
+}
+
+/// Asks `api.anthropic.com` through the listener without trusting its CA. The
+/// client ends the handshake with an alert.
+async fn refuse_the_certificate(router: &TestRouter) {
+    let untrusting = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{}", router.intercept.unwrap())).unwrap())
+        .tls_built_in_root_certs(true)
+        .build()
+        .unwrap();
+    assert!(
+        untrusting
+            .get("https://api.anthropic.com/")
+            .send()
+            .await
+            .is_err()
+    );
+}
+
+/// What `/api/intercept` says of the switch and of failed handshakes.
+async fn refusals(router: &TestRouter) -> (Value, Value) {
+    let body: Value = console(router, "/api/intercept")
+        .await
+        .json()
+        .await
+        .unwrap();
+    (
+        body["switch"]["refused"].clone(),
+        body["seen"]["connections"]["handshake_failed"].clone(),
+    )
+}
+
+#[tokio::test]
+async fn a_client_refusing_the_certificate_is_tunnelled_until_it_is_cleared() {
+    let backend = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), "http://127.0.0.1:9", ca.path()).await;
+    // Trusting too late: a completed handshake with no request is what a
+    // client leaves that checks the certificate after the handshake.
+    drop(terminated(router.intercept.unwrap(), ca.path()).await);
+
+    refuse_the_certificate(&router).await;
+
+    assert_eq!(
+        refusals(&router).await,
+        (
+            json!([{"host": "api.anthropic.com", "peer": "127.0.0.1"}]),
+            json!(1)
+        )
+    );
+    let body = messages_body("smart");
+    let ask = || api_post(&router, ca.path(), "/v1/messages", &body).send();
+    assert!(ask().await.is_err(), "the host is a tunnel for this client");
 
     let cleared: Value = console_send(
         &router,
@@ -1030,7 +1073,24 @@ async fn the_console_counts_every_outcome_and_clears_refused_hosts() {
     .json()
     .await
     .unwrap();
-    assert_eq!(cleared["refused_hosts"], json!([]));
+    assert_eq!(cleared["refused"], json!([]));
+    assert_eq!(ask().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn one_program_refusing_the_certificate_leaves_the_sessions_intercepted() {
+    let backend = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), "http://127.0.0.1:9", ca.path()).await;
+    let body = messages_body("smart");
+    // Each a client of its own, so on a new connection.
+    let ask = || api_post(&router, ca.path(), "/v1/messages", &body).send();
+    assert_eq!(ask().await.unwrap().status(), 200);
+
+    refuse_the_certificate(&router).await;
+
+    assert_eq!(refusals(&router).await, (json!([]), json!(1)));
+    assert_eq!(ask().await.unwrap().status(), 200);
 }
 
 #[tokio::test]

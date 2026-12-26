@@ -133,10 +133,16 @@ anthroxy intercept status   # listener, CA, switch
 `off` creates a `tunnel` file in `ca_dir`; no restart and no change to Claude
 Code's settings. Every `CONNECT` checks it, and every connection already
 terminated checks it each second and closes after the response in flight, so
-the client's next request opens a tunnel. A client that aborts the
-handshake with a TLS alert, for example because it stopped trusting the CA,
-switches its host to a tunnel on its own until the router restarts, with a
-`WARN` saying so.
+the client's next request opens a tunnel.
+
+A client that aborts the handshake with a TLS alert, for example because it
+stopped trusting the CA, switches its host to a tunnel on its own, with a
+`WARN` saying so (ADR-0028). That holds for its address only, until the router
+restarts or the console's button undoes it. It does not happen once a program
+at that address has sent a request for that host through the listener: a script
+that does not know the CA fails by itself and the sessions beside it stay
+intercepted. `anthroxy intercept status` reads the switch file and does not
+show such a tunnel; the console does.
 
 The switch covers a fault inside the router, not a router that is down: with
 `HTTPS_PROXY` set and nothing listening, Claude Code cannot reach Anthropic.
