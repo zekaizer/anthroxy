@@ -2,7 +2,8 @@
 
 ## Status
 
-accepted; which `/v1/messages` paths take a route extended by ADR-0027
+accepted; which `/v1/messages` paths take a route extended by ADR-0027; what a
+refused certificate turns off superseded by ADR-0028
 
 Extends ADR-0003 and ADR-0016: a request can reach a route through Claude
 Code's HTTPS proxy as well as through `ANTHROPIC_BASE_URL`.

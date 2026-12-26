@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{error, live};
 use crate::anthropic::ErrorType;
@@ -29,14 +29,7 @@ pub async fn intercept(
         return live(&json!({"configured": false}));
     };
     let config = snapshot.config.intercept.as_ref();
-    let env: Map<String, Value> = ClientEnv::intercept(&snapshot.config)
-        .map(|env| {
-            env.vars()
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), Value::String(value.clone())))
-                .collect()
-        })
-        .unwrap_or_default();
+    let settings = ClientEnv::intercept(&snapshot.config).map(|env| env.settings());
     live(&json!({
         "configured": true,
         "listen": runtime.listen.to_string(),
@@ -55,7 +48,7 @@ pub async fn intercept(
         },
         "leaves": runtime.authority.leaves(),
         "seen": runtime.monitor.seen(),
-        "env": env,
+        "settings": settings,
         "launcher": client_env::launcher(app.config_path().as_deref(), true),
     }))
 }
@@ -63,7 +56,7 @@ pub async fn intercept(
 fn switch_state(runtime: &Runtime) -> Value {
     json!({
         "on": runtime.switch.on(),
-        "refused_hosts": runtime.switch.refused_hosts(),
+        "refused": runtime.switch.refused_clients(),
     })
 }
 
@@ -108,8 +101,8 @@ pub async fn switch(State(app): State<AppState>, request_id: RequestId, body: By
     }
 }
 
-/// `DELETE /api/intercept/refused`: the hosts whose client refused the leaf
-/// are terminated again.
+/// `DELETE /api/intercept/refused`: the clients that refused the leaf have
+/// their hosts terminated again.
 pub async fn clear_refused(State(app): State<AppState>, request_id: RequestId) -> Response {
     let Some(runtime) = &app.intercept else {
         return not_configured(&request_id);

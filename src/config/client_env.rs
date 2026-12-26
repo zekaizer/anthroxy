@@ -72,6 +72,22 @@ pub fn largest_window(config: &Config) -> Option<u64> {
 /// a smaller one, so none is written.
 pub const AUTO_COMPACT_FLOOR: u64 = 100_000;
 
+/// `autoCompactWindow` by model id, then by its aliases, in configuration
+/// order, for each declared window of at least [`AUTO_COMPACT_FLOOR`].
+fn compact_windows(config: &Config) -> Vec<(String, u64)> {
+    config
+        .models
+        .iter()
+        .filter_map(|m| Some((m, m.context_window?)))
+        .filter(|(_, window)| *window >= AUTO_COMPACT_FLOOR)
+        .flat_map(|(m, window)| {
+            std::iter::once(&m.id)
+                .chain(&m.aliases)
+                .map(move |name| (name.clone(), window))
+        })
+        .collect()
+}
+
 /// What Claude Code is told to reach the router, derived from the
 /// configuration when it is built and not changed afterwards.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,9 +95,7 @@ pub struct ClientEnv {
     entry: Entry,
     /// In output order.
     vars: Vec<(&'static str, String)>,
-    /// `autoCompactWindow` by model id, then by its aliases, in configuration
-    /// order, for each declared window of at least [`AUTO_COMPACT_FLOOR`].
-    /// Empty for the intercepting listener.
+    /// [`compact_windows`].
     windows: Vec<(String, u64)>,
 }
 
@@ -104,17 +118,7 @@ impl ClientEnv {
             .clone()
             .or_else(|| config.models.first().map(|m| m.id.clone()))
             .unwrap_or_default();
-        let windows: Vec<(String, u64)> = config
-            .models
-            .iter()
-            .filter_map(|m| Some((m, m.context_window?)))
-            .filter(|(_, window)| *window >= AUTO_COMPACT_FLOOR)
-            .flat_map(|(m, window)| {
-                std::iter::once(&m.id)
-                    .chain(&m.aliases)
-                    .map(move |name| (name.clone(), window))
-            })
-            .collect();
+        let windows = compact_windows(config);
         let mut vars = vec![("ANTHROPIC_BASE_URL", base_url.to_owned())];
         if config.server.v1_auth != super::V1Auth::None {
             vars.push(("ANTHROPIC_AUTH_TOKEN", config.server.token.resolve()?));
@@ -141,7 +145,9 @@ impl ClientEnv {
     }
 
     /// `HTTPS_PROXY` at the intercepting listener and `NODE_EXTRA_CA_CERTS` at
-    /// its CA; `None` without `[intercept]`.
+    /// its CA, with the declared windows; `None` without `[intercept]`. No
+    /// variable that reaches every model is set, so Anthropic's own models
+    /// keep what Claude Code knows of them.
     pub fn intercept(config: &Config) -> Option<Self> {
         let intercept = config.intercept.as_ref()?;
         let vars = vec![
@@ -165,7 +171,7 @@ impl ClientEnv {
         Some(Self {
             entry: Entry::Intercept,
             vars,
-            windows: Vec::new(),
+            windows: compact_windows(config),
         })
     }
 
@@ -220,23 +226,27 @@ impl ClientEnv {
                 self.push_settings_note(&mut out);
             }
             EnvFormat::Json => {
-                let map: serde_json::Map<String, serde_json::Value> = self
-                    .vars
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.clone())))
-                    .collect();
-                let mut settings = serde_json::json!({ "env": map });
-                if let Some(serde_json::Value::Object(model_settings)) = self.model_settings() {
-                    settings
-                        .as_object_mut()
-                        .expect("an object")
-                        .extend(model_settings);
-                }
-                out.push_str(&serde_json::to_string_pretty(&settings).expect("serializes"));
+                out.push_str(&serde_json::to_string_pretty(&self.settings()).expect("serializes"));
                 out.push('\n');
             }
         }
         out
+    }
+
+    /// What `~/.claude/settings.json` needs: the variables under `env`, and
+    /// the `modelSettings` fragment when a window reaches the floor.
+    pub fn settings(&self) -> serde_json::Map<String, serde_json::Value> {
+        let vars = self
+            .vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone().into()))
+            .collect();
+        let mut settings = serde_json::Map::new();
+        settings.insert("env".to_owned(), serde_json::Value::Object(vars));
+        if let Some(serde_json::Value::Object(model_settings)) = self.model_settings() {
+            settings.extend(model_settings);
+        }
+        settings
     }
 
     /// The value for `claude --settings`: the `modelSettings` fragment as
@@ -477,16 +487,34 @@ mod tests {
     }
 
     #[test]
-    fn the_intercept_entry_carries_no_fragment() {
-        let text = format!(
-            "{}[intercept]\nlisten = \"127.0.0.1:8788\"\n",
-            "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\ncontext_window = 262144\n"
-        );
-        let env = ClientEnv::intercept(&Config::parse(&text, |_| None).unwrap()).unwrap();
+    fn the_intercept_entry_carries_the_windows_and_no_gateway_variable() {
+        let text = "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\naliases = [\"n\"]\nbackend = \"a\"\ncontext_window = 262144\n[[models]]\nid = \"small\"\nbackend = \"a\"\ncontext_window = 32768\n[intercept]\nlisten = \"127.0.0.1:8788\"\n";
+        let env = ClientEnv::intercept(&Config::parse(text, |_| None).unwrap()).unwrap();
+        let fragment = serde_json::json!({"modelSettings": {
+            "m": {"autoCompactWindow": 262144},
+            "n": {"autoCompactWindow": 262144}
+        }});
+
+        let json: serde_json::Value =
+            serde_json::from_str(&env.render(EnvFormat::Json, false)).unwrap();
+        assert_eq!(json["modelSettings"], fragment["modelSettings"]);
+        for format in [EnvFormat::Sh, EnvFormat::Powershell] {
+            let out = env.render(format, false);
+            assert!(out.contains(&format!("# {fragment}\n")), "{out}");
+        }
+        for name in GATEWAY_NAMES {
+            assert!(env.vars().iter().all(|(set, _)| *set != name), "{name}");
+        }
+        assert_eq!(env.settings_argument(), Some(fragment.to_string()));
+    }
+
+    #[test]
+    fn the_intercept_entry_is_variables_alone_without_a_window() {
+        let text = "[server]\ntoken = \"t\"\n[backends.a]\nurl = \"http://a\"\n[[models]]\nid = \"m\"\nbackend = \"a\"\n[intercept]\nlisten = \"127.0.0.1:8788\"\n";
+        let env = ClientEnv::intercept(&Config::parse(text, |_| None).unwrap()).unwrap();
         for format in [EnvFormat::Sh, EnvFormat::Powershell, EnvFormat::Json] {
             let out = env.render(format, false);
             assert!(!out.contains("modelSettings"), "{out}");
-            assert!(!out.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), "{out}");
         }
         assert_eq!(env.settings_argument(), None);
     }

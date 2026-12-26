@@ -3,7 +3,7 @@
 //! and an intercepted host the switch turned off, is a byte tunnel. A
 //! plain-HTTP request in absolute form is forwarded to its host unread.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -125,7 +125,7 @@ async fn connection(
             .copied()
     });
     match host {
-        Some(host) if context.runtime.switch.intercepts(host) => {
+        Some(host) if context.runtime.switch.intercepts(host, peer.ip()) => {
             seen(Connection::Terminated(host));
             terminate(stream, peer, host, context, stop).await;
         }
@@ -253,38 +253,45 @@ async fn terminate(
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
             context.runtime.monitor.handshake_failed();
-            if let Some(alert) = received_alert(&error) {
-                context.runtime.switch.refused(host);
-                tracing::warn!(
+            match received_alert(&error) {
+                Some(alert) if context.runtime.switch.refused(host, peer.ip()) => tracing::warn!(
                     host,
+                    peer = %peer.ip(),
                     alert,
-                    "the client refused the intercept certificate; tunnelling this host until restart"
-                );
-            } else {
-                tracing::debug!(host, %error, "intercept handshake failed");
+                    "the client refused the intercept certificate; tunnelling this host for its address until restart"
+                ),
+                Some(alert) => tracing::info!(
+                    host,
+                    peer = %peer.ip(),
+                    alert,
+                    "a program refused the intercept certificate; the host stays intercepted, since another at its address uses it"
+                ),
+                None => tracing::debug!(host, %error, "intercept handshake failed"),
             }
             return;
         }
         Err(_) => return,
     };
+    let runtime = context.runtime.clone();
     let mark = move |extensions: &mut http::Extensions| {
+        runtime.switch.trusted(host, peer.ip());
         extensions.insert(ConnectInfo(peer));
         extensions.insert(Intercepted(host));
     };
     let close = async {
         tokio::select! {
             () = stopped(&mut stop) => {}
-            () = switched_off(&context.runtime.switch, host) => {}
+            () = switched_off(&context.runtime.switch, host, peer.ip()) => {}
         }
     };
     crate::server::http1(tls, context.app.clone(), context.head_timeout, mark, close).await;
 }
 
-/// Resolves once `host` is no longer intercepted, checked every
+/// Resolves once `host` is no longer intercepted for `peer`, checked every
 /// [`SWITCH_POLL`].
-async fn switched_off(switch: &Switch, host: &str) {
+async fn switched_off(switch: &Switch, host: &'static str, peer: IpAddr) {
     let mut poll = tokio::time::interval_at(tokio::time::Instant::now() + SWITCH_POLL, SWITCH_POLL);
-    while switch.intercepts(host) {
+    while switch.intercepts(host, peer) {
         poll.tick().await;
     }
 }

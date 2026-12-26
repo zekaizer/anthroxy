@@ -25,17 +25,23 @@ listen = "127.0.0.1:8788"                # the default; see below for a LAN addr
 ```sh
 anthroxy intercept init                  # ca.pem, and ca.key owner-only, in ca_dir
 systemctl --user restart anthroxy        # the listener is bound at start
-anthroxy env --intercept --format json   # HTTPS_PROXY and NODE_EXTRA_CA_CERTS
+anthroxy env --intercept --format json   # the settings: proxy, CA, model windows
 ```
 
-Put the printed `env` object in `~/.claude/settings.json`, or in a folder's
-`.claude/settings.local.json` for that folder only. Claude Code refuses these
-two variables from settings committed to a repository. Sessions started
-afterwards go through the router. To try it without touching settings,
-`anthroxy claude --intercept [claude arguments]` starts one session with the
-two variables, after checking that the listener answers and the CA exists; it
-leaves out the gateway variables a shell may have kept from `anthroxy env`,
-which would take the session off the subscription.
+Merge the printed object into `~/.claude/settings.json`, or into a folder's
+`.claude/settings.local.json` for that folder only. Claude Code refuses the two
+variables under `env`, `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS`, from settings
+committed to a repository. Sessions started afterwards go through the router.
+To try it without touching settings, `anthroxy claude --intercept [claude
+arguments]` starts one session with the same settings, after checking that the
+listener answers and the CA exists; it leaves out the gateway variables a shell
+may have kept from `anthroxy env`, which would take the session off the
+subscription.
+
+`modelSettings` is there when a model declares a `context_window` of at least
+100000 ([Configuration](configuration.md#models)). Without its entry Claude Code
+takes a local model for a 1M one, and compacts only after the backend has
+refused the conversation. Only the ids it names are affected.
 
 The router reads `ca.key` at start and fails to start without it. It installs
 nothing in any trust store: Claude Code trusts the CA through
@@ -115,8 +121,12 @@ even where it is trusted.
   Code with `HTTPS_PROXY` and `HTTP_PROXY` both set to the system proxy's
   address and `NODE_USE_SYSTEM_CA=1`, so such a session goes through the
   listener with no settings of its own. Commands it runs inherit
-  `HTTP_PROXY` too; their plain HTTP is forwarded as above. An SSH
-  session gets neither variable; the remote machine's settings decide.
+  `HTTP_PROXY` too; their plain HTTP is forwarded as above. Model windows are
+  not part of that: put the `modelSettings` object alone into
+  `~/.claude/settings.json` on the desktop's machine (measured on Windows with
+  desktop app 20.3155.1: `/context` then showed a local model against its
+  declared window). An SSH session gets neither variable; the remote machine's
+  settings decide.
 
 ## The kill switch
 
@@ -133,10 +143,16 @@ anthroxy intercept status   # listener, CA, switch
 `off` creates a `tunnel` file in `ca_dir`; no restart and no change to Claude
 Code's settings. Every `CONNECT` checks it, and every connection already
 terminated checks it each second and closes after the response in flight, so
-the client's next request opens a tunnel. A client that aborts the
-handshake with a TLS alert, for example because it stopped trusting the CA,
-switches its host to a tunnel on its own until the router restarts, with a
-`WARN` saying so.
+the client's next request opens a tunnel.
+
+A client that aborts the handshake with a TLS alert, for example because it
+stopped trusting the CA, switches its host to a tunnel on its own, with a
+`WARN` saying so (ADR-0028). That holds for its address only, until the router
+restarts or the console's button undoes it. It does not happen once a program
+at that address has sent a request for that host through the listener: a script
+that does not know the CA fails by itself and the sessions beside it stay
+intercepted. `anthroxy intercept status` reads the switch file and does not
+show such a tunnel; the console does.
 
 The switch covers a fault inside the router, not a router that is down: with
 `HTTPS_PROXY` set and nothing listening, Claude Code cannot reach Anthropic.

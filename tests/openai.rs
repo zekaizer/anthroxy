@@ -1246,6 +1246,37 @@ async fn a_pdf_read_by_a_tool_becomes_a_note_instead_of_killing_the_turn() {
 }
 
 #[tokio::test]
+async fn a_tool_offered_in_a_system_message_reaches_the_backend() {
+    let upstream =
+        MockUpstream::start(|_| completion(json!({"role": "assistant", "content": "ok"}), "stop"))
+            .await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let mut body = messages_body("qwen");
+    body["tools"] = json!([
+        {"name": "Read", "input_schema": {"type": "object", "properties": {}}},
+        {"name": "mcp__docs__guide", "input_schema": {"type": "object", "properties": {}}, "defer_loading": true}
+    ]);
+    // As Claude Code 2.1.358 sends an MCP server's tools at the first turn.
+    body["messages"] = json!([
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "system", "content": [
+            {"type": "text", "text": "# Environment"},
+            {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "mcp__docs__guide"}, "cache_control": {"type": "ephemeral"}}
+        ]}
+    ]);
+
+    let res = router.post("/v1/messages", &body).send().await.unwrap();
+
+    assert_eq!(res.status(), 200);
+    let sent = upstream.last().json();
+    assert_eq!(
+        sent["messages"],
+        json!([{"role": "user", "content": "hi"}, {"role": "system", "content": "# Environment"}])
+    );
+    assert_eq!(sent["tools"][1]["function"]["name"], "mcp__docs__guide");
+}
+
+#[tokio::test]
 async fn deferred_tools_loaded_by_tool_search_reach_the_backend() {
     let upstream =
         MockUpstream::start(|_| completion(json!({"role": "assistant", "content": "ok"}), "stop"))
