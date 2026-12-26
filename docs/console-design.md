@@ -37,8 +37,8 @@ Four shapes, and the taxonomy is the point.
 
 | Shape | What it is for | How it looks |
 | --- | --- | --- |
-| `state` | what something is doing or how it ended | pill, dot, one of the judgement colours |
-| `http` | a status code | square, mono |
+| `state` | what something is doing or how it ended | pill, dot, one of the judgement colours; none when there is nothing to judge |
+| `http` | a status code | square, mono, in the colour of its class; none beside a `state` that has none |
 | `kind` | a classification | neutral, no colour |
 | `tag` | an annotation on what a client sent | dashed border |
 

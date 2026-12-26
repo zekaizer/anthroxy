@@ -164,14 +164,20 @@ pub fn generation(
     })
 }
 
-/// Figures over `records`, which the caller read for `range` ending `now`.
+/// Figures over `records`, which the caller read for `range` ending `now`. A
+/// record of [`Outcome::AskedToResend`] is in none of them - the same turn
+/// follows as a record of its own.
 pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) -> Report {
+    let records: Vec<&StatsRecord> = records
+        .iter()
+        .filter(|record| record.outcome != Outcome::AskedToResend)
+        .collect();
     let since = range.since(now);
     let mut total = Group::new("total", false);
     let mut models: BTreeMap<String, Group> = BTreeMap::new();
     let mut days: BTreeMap<String, Group> = BTreeMap::new();
     let mut fallbacks: BTreeMap<(String, Option<String>), Fallback> = BTreeMap::new();
-    for record in records {
+    for &record in &records {
         total.add(record);
         if let Some((requested, model)) = unserved_name(record) {
             let key = (requested.to_owned(), model.map(str::to_owned));
@@ -198,7 +204,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
             .or_insert_with(|| Group::new(&day, false))
             .add(record);
     }
-    let starts = buckets(records, range, since, now);
+    let starts = buckets(&records, range, since, now);
     let mut models: Vec<Row> = models.into_values().map(Group::finish).collect();
     models.sort_by(|a, b| b.requests.cmp(&a.requests).then_with(|| a.key.cmp(&b.key)));
     let mut fallbacks: Vec<Fallback> = fallbacks.into_values().collect();
@@ -215,13 +221,13 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
             Range::Week => "6h",
             Range::Month | Range::All => "1d",
         },
-        series: series(records.iter(), &starts, range),
+        series: series(records.iter().copied(), &starts, range),
         model_series: models
             .iter()
             .map(|row| {
                 let key = row.key.clone();
                 let rows = series(
-                    records.iter().filter(|r| model_of(r) == key),
+                    records.iter().copied().filter(|r| model_of(r) == key),
                     &starts,
                     range,
                 );
@@ -257,7 +263,7 @@ fn unserved_name(record: &StatsRecord) -> Option<(&str, Option<&str>)> {
 /// range keeps everything, through the bucket holding `now`. Every series in
 /// the report rides these, so any two of them share an axis.
 fn buckets(
-    records: &[StatsRecord],
+    records: &[&StatsRecord],
     range: Range,
     since: Option<jiff::Timestamp>,
     now: jiff::Timestamp,

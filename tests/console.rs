@@ -13,7 +13,7 @@ use axum::response::Response;
 use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
 use support::openai::sse_response;
-use support::router::{TOKEN, config_with_backend, image_body, messages_body};
+use support::router::{TOKEN, config_with_backend, image_body, messages_body, thread_body};
 use support::{MockUpstream, TestRouter};
 
 const SSE: &str = concat!(
@@ -399,6 +399,71 @@ async fn requests_show_what_is_in_flight_and_what_finished() {
     let status = api(&router, "/api/status").await;
     assert_eq!(status["names"][0]["name"], "ghost");
     assert_eq!(status["names"][0]["unknown"], 1);
+}
+
+/// The statistics lines written so far, once there are `count` of them.
+async fn stats_lines(router: &TestRouter, count: usize) -> Vec<Value> {
+    let mut lines: Vec<Value> = Vec::new();
+    for _ in 0..300 {
+        lines = std::fs::read_dir(&router.stats_dir)
+            .into_iter()
+            .flatten()
+            .flat_map(|file| {
+                let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+                text.lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if lines.len() == count {
+            return lines;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("statistics never held {count} line(s): {lines:?}");
+}
+
+/// The refusal of a thread is a step of a turn that goes on (ADR-0027); the
+/// refusal of an image is a failure the operator can act on.
+#[tokio::test]
+async fn a_thread_refused_is_no_failure_and_an_image_refused_is_one() {
+    let upstream = MockUpstream::start(backend).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "images = false")).await;
+    let threaded = thread_body("smart");
+    let res = router.post("/v1/messages", &threaded).send().await.unwrap();
+    assert_eq!(res.status(), 400);
+
+    let requests = api(&router, "/api/requests").await;
+    let asked = &requests["recent"][0];
+    assert_eq!(asked["outcome"], "asked_to_resend", "{requests}");
+    assert_eq!(asked["status"], 400);
+    let reason = asked["error"].as_str().unwrap();
+    assert!(reason.contains("keeps no thread state"), "{reason}");
+    let health = &api(&router, "/api/status").await["health"];
+    assert_eq!(health["level"], "ok", "{health}");
+
+    let lines = stats_lines(&router, 1).await;
+    assert_eq!(lines[0]["outcome"], "asked_to_resend");
+    assert_eq!(lines[0]["model"], "smart");
+    let total = &api(&router, "/api/stats").await["report"]["total"];
+    assert_eq!(
+        (&total["requests"], &total["errors"]),
+        (&json!(0), &json!(0))
+    );
+
+    let image = image_body("smart");
+    let res = router.post("/v1/messages", &image).send().await.unwrap();
+    assert_eq!(res.status(), 400);
+    let requests = api(&router, "/api/requests").await;
+    assert_eq!(requests["recent"][0]["outcome"], "error", "{requests}");
+    let health = &api(&router, "/api/status").await["health"];
+    assert_eq!(health["problems"][0]["count"], 1, "{health}");
+    stats_lines(&router, 2).await;
+    let total = &api(&router, "/api/stats").await["report"]["total"];
+    assert_eq!(
+        (&total["requests"], &total["errors"]),
+        (&json!(1), &json!(1))
+    );
 }
 
 #[tokio::test]

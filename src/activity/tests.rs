@@ -174,6 +174,25 @@ fn an_exchange_dropped_before_its_response_is_a_client_that_left() {
 }
 
 #[test]
+fn an_exchange_the_client_is_to_send_another_way_is_no_error() {
+    let activity = Activity::new();
+    let exchange = begin(&activity, "rtr_thread");
+    routed(&exchange, Match::Exact);
+    exchange.ask_to_resend(400, "`fast` keeps no thread state".into());
+    let view = activity.find("rtr_thread").unwrap();
+    assert_eq!(
+        (view.status, view.outcome, view.error.as_deref()),
+        (
+            Some(400),
+            Some(Outcome::AskedToResend),
+            Some("`fast` keeps no thread state")
+        )
+    );
+    assert!(view.duration_ms.is_some());
+    assert!(activity.in_flight().is_empty());
+}
+
+#[test]
 fn router_failures_upstream_errors_and_buffered_bodies() {
     let activity = Activity::new();
     let exchange = begin(&activity, "rtr_404");

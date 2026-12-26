@@ -459,12 +459,21 @@ function outcomeLabel(view) {
   if (!view.outcome) return "in flight";
   if (view.outcome === "complete") return "complete";
   if (view.outcome === "client_disconnected") return "client left";
+  if (view.outcome === "asked_to_resend") return "asked to resend";
   return "error";
 }
 
 function outcomeBadge(view) {
   const label = outcomeLabel(view);
-  return badge(label, { "in flight": "info", complete: "ok", "client left": "warn" }[label] || "err");
+  return badge(label, { "in flight": "info", complete: "ok", "client left": "warn", "asked to resend": "" }[label] ?? "err");
+}
+
+/// The status of an exchange, coloured unless the router asked the client to
+/// resend: that 400 is a step of a turn that goes on.
+function exchangeStatus(view) {
+  return view.outcome === "asked_to_resend"
+    ? h("span", { class: "badge http" }, String(view.status))
+    : statusBadge(view.status);
 }
 
 /// An attempt count is a number, not a state. Only an abnormal one is marked.
@@ -1223,7 +1232,7 @@ function requests(view, selected) {
           h("td", { class: "mono model" }, modelCell(v, effort), pathNote(v),
             v.source === "console" ? h("div", null, kindBadge("console")) : null),
           h("td", { class: "wrap-anywhere" }, v.backend || "–", h("div", { class: "sub mono" }, v.upstream_model || "")),
-          h("td", null, statusBadge(v.status), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null),
+          h("td", null, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null),
           h("td", { class: "num" }, fmt.ms(v.ttfb_ms)),
           h("td", { class: "num" }, fmt.ms(v.duration_ms)),
           h("td", { class: "num" }, v.usage ? `${fmt.int(v.usage.input)} / ${fmt.int(v.usage.output)}` : "–",
@@ -1458,7 +1467,7 @@ async function showRequest(target, id, scroll) {
         v.output_tokens_per_second ? fact("Output speed", fmt.rate(v.output_tokens_per_second)) : null,
         fact("Body", fmt.bytes(v.bytes)),
         fact("Outcome", outcomeBadge(v))),
-      v.error ? [h("h3", null, "Error"), h("pre", null, v.error)] : null,
+      v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
       v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
         h("div", { class: "hint" }, hint.summary, hint.snippet ? snippet(hint.snippet) : null))] : null,
       v.error_body ? [h("h3", null, "Upstream error body"), h("pre", null, prettyJson(v.error_body))] : null));

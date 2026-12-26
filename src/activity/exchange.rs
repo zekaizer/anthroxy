@@ -190,12 +190,22 @@ impl Exchange {
     }
 
     /// The router answered `status` itself.
-    pub fn fail(mut self, status: u16, error: String) {
+    pub fn fail(self, status: u16, error: String) {
+        self.answered(status, error, Outcome::Error);
+    }
+
+    /// The router answered `status` itself and `reason` is why the client has
+    /// to send the turn in another form.
+    pub fn ask_to_resend(self, status: u16, reason: String) {
+        self.answered(status, reason, Outcome::AskedToResend);
+    }
+
+    fn answered(mut self, status: u16, error: String, outcome: Outcome) {
         self.update(|v| {
             v.status = Some(status);
             v.error = Some(error);
         });
-        self.finish(Outcome::Error);
+        self.finish(outcome);
     }
 
     /// The whole body went to the client at once.

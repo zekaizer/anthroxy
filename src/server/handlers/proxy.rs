@@ -90,9 +90,22 @@ pub async fn serve(
     {
         Ok(response) => response,
         Err(error) => {
-            tracing::warn!(error = %error, status = error.status().as_u16(), "request failed in router");
-            if let Some(exchange) = exchange {
-                exchange.fail(error.status().as_u16(), error.to_string());
+            let status = error.status().as_u16();
+            // Claude Code sends the turn again without `thread` (ADR-0027).
+            if let RouterError::Refused {
+                code: Some(anthropic::THREAD_UNSUPPORTED),
+                ..
+            } = error
+            {
+                tracing::info!(reason = %error, status, "asked the client to resend without a thread");
+                if let Some(exchange) = exchange {
+                    exchange.ask_to_resend(status, error.to_string());
+                }
+            } else {
+                tracing::warn!(error = %error, status, "request failed in router");
+                if let Some(exchange) = exchange {
+                    exchange.fail(status, error.to_string());
+                }
             }
             error.into_response(request_id)
         }
