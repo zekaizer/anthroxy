@@ -1,6 +1,6 @@
 //! Inspection and rewriting of a request body on its way to a backend that
-//! speaks the Messages API. Only `model`, `stream` and the effort are read;
-//! the body is otherwise opaque except for the rewrites in [`rewrite`].
+//! speaks the Messages API. Only the fields of [`RequestPeek`] are read; the
+//! body is otherwise opaque except for the rewrites in [`rewrite`].
 
 use std::fmt;
 
@@ -16,6 +16,9 @@ pub struct RequestPeek {
     /// `output_config.effort` when it is a string; any other shape is left
     /// for the backend to reject.
     pub effort: Option<String>,
+    /// Whether a top-level `thread` is set to anything but `null`: the request
+    /// belongs to a message thread (ADR-0027).
+    pub thread: bool,
 }
 
 /// Only an object: `rewrite` edits the body as one, and a derived
@@ -44,6 +47,7 @@ impl<'de> Visitor<'de> for PeekVisitor {
             match key.as_str() {
                 "model" => peek.model = map.next_value()?,
                 "stream" => peek.stream = map.next_value()?,
+                "thread" => peek.thread = map.next_value::<Option<IgnoredAny>>()?.is_some(),
                 "output_config" => {
                     let config: serde_json::Value = map.next_value()?;
                     peek.effort = config
@@ -68,8 +72,7 @@ pub enum PeekError {
     NoModel,
 }
 
-/// Extracts `model`, `stream` and the effort. Fails on non-JSON or a missing
-/// `model`.
+/// Reads a [`RequestPeek`]. Fails on non-JSON or a missing `model`.
 pub fn peek(body: &[u8]) -> Result<RequestPeek, PeekError> {
     let peek: RequestPeek = serde_json::from_slice(body).map_err(PeekError::NotJson)?;
     if peek.model.as_deref().is_none_or(str::is_empty) {

@@ -22,7 +22,8 @@ use crate::upstream::{BodyRules, UpstreamResponse, is_event_stream};
 
 /// The upstream path and body for a client request to `client_path`, the
 /// body written and edited per `rules`. `set` is `rules.set_fields` as this
-/// request fills them. `count_tokens` has no counterpart and is refused here.
+/// request fills them. Only `/v1/messages` has a counterpart; any other path is
+/// refused here.
 pub fn prepare(
     body: &[u8],
     client_path: &str,

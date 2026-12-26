@@ -110,7 +110,20 @@ pub struct ErrorDetail {
     #[serde(rename = "type")]
     pub kind: ErrorType,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<ErrorCode>,
 }
+
+/// `error.details`: the code a client acts on instead of the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ErrorCode {
+    pub error_code: &'static str,
+}
+
+/// The code with which the API refuses a thread for a model that keeps none.
+/// Claude Code then sends the turn again without `thread`, and sends that model
+/// none for the rest of the session (ADR-0027).
+pub const THREAD_UNSUPPORTED: &str = "thread_unsupported_request";
 
 /// How the API starts the message of a prompt over the context window;
 /// Claude Code compacts the conversation on it, and reads `N tokens > M` right
@@ -151,6 +164,7 @@ impl ErrorDetail {
         Self {
             kind: ErrorType::from_kind(failure.kind),
             message,
+            details: None,
         }
     }
 }
@@ -162,6 +176,7 @@ impl ErrorResponse {
             error: ErrorDetail {
                 kind,
                 message: message.into(),
+                details: None,
             },
             request_id: None,
         }
@@ -169,6 +184,11 @@ impl ErrorResponse {
 
     pub fn with_request_id(mut self, id: impl Into<String>) -> Self {
         self.request_id = Some(id.into());
+        self
+    }
+
+    pub fn with_error_code(mut self, error_code: Option<&'static str>) -> Self {
+        self.error.details = error_code.map(|error_code| ErrorCode { error_code });
         self
     }
 

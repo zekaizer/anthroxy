@@ -54,7 +54,7 @@ bytes and `content-type`. Inside an `openai` backend's event stream the
 overflow is an `error` event with the same message, on a 200. An `anthropic`
 backend's event stream is relayed as it came.
 
-A refusal of images is the other exception (ADR-0026). A `/v1/messages` request
+A refusal of images is another exception (ADR-0026). A `/v1/messages` request
 that holds an image, for a model declared `images = false`, is refused by the
 router itself, and so is one that an `openai` or `anthropic` backend refuses in
 words the router knows. The client gets HTTP 400, `x-should-retry: false` and
@@ -62,6 +62,16 @@ the message `<model> does not support image input.`, or
 `Could not process image` when its `User-Agent` does not name Claude Code
 2.1.354 or later. The backend's own words are in the console. Inside an `openai`
 backend's event stream the refusal is an `error` event with the backend's words.
+
+A message thread is the third (ADR-0027). The router itself refuses a request
+routed to an `openai` or `anthropic` backend whose body sets a top-level
+`thread` to anything but `null`, on `/v1/messages` and
+`/v1/messages/count_tokens` alike. Inside an intercepted connection it refuses
+one on a path that starts with `/v1/messages/threads` too. The client gets HTTP
+400, `x-should-retry: false`, and an `invalid_request_error` whose `error` also
+carries `"details": {"error_code": "thread_unsupported_request"}`, the code the
+Anthropic API answers for a model that keeps no threads. A `passthrough`
+backend gets `thread` as sent.
 
 With `[intercept]`, a second listener accepts `CONNECT` and plain-HTTP
 requests in absolute form, which it forwards to their host unread (a head

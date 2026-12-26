@@ -19,7 +19,8 @@ mod tests;
 
 pub use decode::{DecodeError, decode};
 pub use error::{
-    ErrorResponse, ErrorType, SHOULD_RETRY, answer_status, decode_error, encode_error, reword_error,
+    ErrorResponse, ErrorType, SHOULD_RETRY, THREAD_UNSUPPORTED, answer_status, decode_error,
+    encode_error, reword_error,
 };
 pub use images::{carries_image, images_refused};
 pub use message::encode as encode_message;

@@ -73,7 +73,7 @@ const ATOMS: [&str; 43] = [
     "\"assistant\"",
 ];
 
-const KEYS: [&str; 29] = [
+const KEYS: [&str; 30] = [
     "model",
     "stream",
     "messages",
@@ -103,6 +103,7 @@ const KEYS: [&str; 29] = [
     "tool_use_id",
     "defer_loading",
     "input_schema",
+    "thread",
 ];
 
 fn value(rng: &mut Rng, depth: usize) -> String {
