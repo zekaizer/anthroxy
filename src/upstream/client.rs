@@ -12,7 +12,7 @@ use super::{
     Backend, BodyClock, BodyError, ClientBuildError, Decision, HttpClients, RetryPolicy, Target,
     TimedBody, TimeoutClock, Timeouts, Transport,
 };
-use crate::config::{BackendConfig, UpstreamConfig};
+use crate::config::{BackendConfig, BackendKind, UpstreamConfig};
 use crate::credential::CredentialError;
 
 #[derive(Debug)]
@@ -86,6 +86,7 @@ pub enum UpstreamError {
     #[error("backend `{backend}` unreachable after {attempts} attempt(s): {}", describe(.source))]
     Transport {
         backend: String,
+        kind: BackendKind,
         attempts: u32,
         #[source]
         source: reqwest::Error,
@@ -293,6 +294,7 @@ impl UpstreamClient {
                     Decision::GiveUp => {
                         return Err(UpstreamError::Transport {
                             backend: backend.name.clone(),
+                            kind: backend.kind,
                             attempts: attempt,
                             source: error,
                         });

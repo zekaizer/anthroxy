@@ -685,6 +685,7 @@ async fn an_unreachable_host_is_a_502_in_the_anthropic_format() {
         .unwrap();
 
     assert_eq!(res.status(), 502);
+    assert!(res.headers().get("x-should-retry").is_none());
     let body: Value = res.json().await.unwrap();
     assert_eq!(body["type"], "error");
     assert!(
@@ -694,6 +695,23 @@ async fn an_unreachable_host_is_a_502_in_the_anthropic_format() {
             .starts_with("cannot reach api.anthropic.com"),
         "{body}"
     );
+}
+
+/// ADR-0030 holds for a request that takes its route here as it does on the
+/// main listener.
+#[tokio::test]
+async fn an_unreachable_backend_of_a_routed_model_tells_the_client_not_to_retry() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router("http://127.0.0.1:9", "http://127.0.0.1:9", ca.path()).await;
+
+    let res = api_post(&router, ca.path(), "/v1/messages", &messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 502);
+    assert_eq!(res.headers()["x-anthroxy-backend"], "mock");
+    assert_eq!(res.headers()["x-should-retry"], "false");
 }
 
 /// `GET path` on the console with the router token.

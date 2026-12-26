@@ -135,6 +135,22 @@ above, with the backend's sentence in parentheses
 vLLM-style refusal on HTTP 500 left no gap over 0.1 s between Claude Code's
 requests.
 
+## A backend that cannot be reached
+
+Claude Code takes a 502 as temporary and sends the request again about 10 times,
+unless it carries `x-should-retry: false`. Under `claude -p` nothing is shown
+until the last one has failed. Measured on 2.1.358 with the router in front of a
+backend that cannot be connected to, under its default `[upstream]` settings:
+
+| The backend | 502 without the header | 502 with `x-should-retry: false` |
+| --- | --- | --- |
+| refuses the connection | error shown after 193 s | after 0.9 s, one request |
+| never answers the connection attempt | after 308 s | after 10.1 s, one request |
+
+The router sends the header once it has given up connecting (ADR-0030), so the
+time left is its own: `upstream.retries` for a refused connection,
+`upstream.connect_timeout` for a silent host.
+
 ## Images on a model that takes none
 
 Claude Code sends every image in the conversation again with each request, and

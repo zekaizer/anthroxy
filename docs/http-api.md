@@ -73,6 +73,12 @@ carries `"details": {"error_code": "thread_unsupported_request"}`, the code the
 Anthropic API answers for a model that keeps no threads. A `passthrough`
 backend gets `thread` as sent.
 
+The 502 for a backend the router gave up connecting to (refused, timed out, a
+name that does not resolve, a failed TLS handshake) carries
+`x-should-retry: false`, so that Claude Code shows its message at once
+(ADR-0030). No other 502 of the router's own does, and neither does that of a
+`passthrough` backend.
+
 With `[intercept]`, a second listener accepts `CONNECT` and plain-HTTP
 requests in absolute form, which it forwards to their host unread (a head
 over 8 KiB is 431, anything else 405), and serves `api.anthropic.com` and `claude.ai` itself inside the

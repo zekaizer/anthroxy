@@ -357,7 +357,9 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   closed after it, before any status line, is not resent: the backend may have
   acted on it), or a status listed in `retry_on_status`. The wait before a retry is `retry_backoff`, doubled on each
   further attempt and never longer than 30 seconds, so a generous retry count
-  cannot put a request to sleep for hours.
+  cannot put a request to sleep for hours. When the last attempt could not
+  connect either, Claude Code is told not to send the request again (ADR-0030):
+  raise `retries` for a backend whose restarts a request should wait out.
 
 ### Statistics on disk
 

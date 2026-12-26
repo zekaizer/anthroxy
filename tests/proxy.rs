@@ -1030,6 +1030,160 @@ async fn retries_connection_failures_then_reports_backend() {
     assert!(body["request_id"].is_string());
 }
 
+/// A backend that accepts connections, does `then` with each and never
+/// answers.
+async fn accepting<F>(then: impl Fn(tokio::net::TcpStream) -> F + Send + 'static) -> String
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(then(socket));
+        }
+    });
+    addr.to_string()
+}
+
+/// Holds the connection open and never writes.
+async fn silent(socket: tokio::net::TcpStream) {
+    std::future::pending::<()>().await;
+    drop(socket);
+}
+
+/// Reads what arrives first, then closes.
+async fn hangs_up(mut socket: tokio::net::TcpStream) {
+    let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut [0; 1024]).await;
+}
+
+/// ADR-0030: Claude Code shows the 502 at once instead of repeating it.
+#[tokio::test]
+async fn a_backend_that_cannot_be_connected_to_tells_the_client_not_to_retry() {
+    for (case, url) in [
+        ("refused", "http://127.0.0.1:1".to_owned()),
+        ("unknown host", "http://backend.invalid".to_owned()),
+        (
+            "TLS handshake broken off",
+            format!("https://{}", accepting(hangs_up).await),
+        ),
+        (
+            "connect timeout",
+            format!("https://{}", accepting(silent).await),
+        ),
+    ] {
+        let config = config_with_backend(
+            &url,
+            "[upstream]\nretries = 1\nretry_backoff = \"5ms\"\nconnect_timeout = \"500ms\"\n",
+        );
+        let router = TestRouter::start(&config).await;
+        for path in ["/v1/messages", "/v1/messages/count_tokens"] {
+            let res = router
+                .post(path, &messages_body("fast"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 502, "{case}, {path}");
+            assert!(
+                res.headers()
+                    .get("x-should-retry")
+                    .is_some_and(|v| v == "false"),
+                "{case}, {path}: {:?}",
+                res.headers()
+            );
+            let body: Value = res.json().await.unwrap();
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(message.contains("unreachable"), "{case}, {path}: {message}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_backend_that_fails_once_connected_leaves_retrying_to_the_client() {
+    let answers_502 = MockUpstream::start(|_| {
+        json_response(
+            502,
+            json!({"type":"error","error":{"type":"api_error","message":"bad gateway"}}),
+        )
+    })
+    .await;
+    for (case, url) in [
+        (
+            "closed before answering",
+            format!("http://{}", accepting(hangs_up).await),
+        ),
+        (
+            "header timeout",
+            format!("http://{}", accepting(silent).await),
+        ),
+        ("its own 502", answers_502.url()),
+    ] {
+        let config = config_with_backend(
+            &url,
+            "[upstream]\nretries = 0\nnon_stream_timeout = \"200ms\"\n",
+        );
+        let router = TestRouter::start(&config).await;
+        let res = router
+            .post("/v1/messages", &messages_body("fast"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 502, "{case}");
+        assert!(res.headers().get("x-should-retry").is_none(), "{case}");
+    }
+}
+
+/// The origin's model list is known, then nothing listens there any more.
+#[tokio::test]
+async fn an_unreachable_passthrough_backend_leaves_retrying_to_the_client() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let origin = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = socket.read(&mut [0; 4096]).await.unwrap();
+        let list = r#"{"data":[{"id":"claude-opus-4-5","type":"model"}],"has_more":false}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{list}",
+            list.len()
+        );
+        socket.write_all(answer.as_bytes()).await.unwrap();
+    });
+    let config =
+        passthrough_and_local(&url) + "\n[upstream]\nretries = 1\nretry_backoff = \"5ms\"\n";
+    let router = TestRouter::start(&config).await;
+    let subscription = "Bearer sk-ant-oat01-test";
+    let listed = router
+        .http
+        .get(router.url("/v1/models"))
+        .header("authorization", subscription)
+        .send()
+        .await
+        .unwrap();
+    let listed: Value = listed.json().await.unwrap();
+    assert!(
+        model_ids(&listed).contains(&"claude-opus-4-5".to_owned()),
+        "{listed}"
+    );
+    origin.await.unwrap();
+
+    let res = router
+        .http
+        .post(router.url("/v1/messages"))
+        .header("authorization", subscription)
+        .json(&messages_body("claude-opus-4-5"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), 502);
+    assert!(res.headers().get("x-should-retry").is_none());
+    let body: Value = res.json().await.unwrap();
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("unreachable"), "{message}");
+}
+
 #[tokio::test]
 async fn refreshes_command_credential_on_401_and_retries_once() {
     let upstream = MockUpstream::start(|received| {

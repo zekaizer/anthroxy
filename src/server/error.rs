@@ -5,6 +5,7 @@ use http::StatusCode;
 
 use super::RequestId;
 use crate::anthropic::{DecodeError, ErrorResponse, ErrorType, PeekError, encode_error};
+use crate::config::BackendKind;
 use crate::ir::{Failure, FailureKind};
 use crate::routing::Registry;
 use crate::text::{cut, short};
@@ -168,7 +169,16 @@ impl RouterError {
                 crate::upstream::header_value(backend),
             );
         }
-        if let RouterError::Refused { .. } = self {
+        let sent_again_in_vain = match &self {
+            RouterError::Refused { .. } => true,
+            // Not for passthrough - the subscription's retries stay Claude
+            // Code's own (ADR-0030).
+            RouterError::Upstream(UpstreamError::Transport { kind, source, .. }) => {
+                *kind != BackendKind::Passthrough && source.is_connect()
+            }
+            _ => false,
+        };
+        if sent_again_in_vain {
             response.headers_mut().insert(
                 crate::anthropic::SHOULD_RETRY.clone(),
                 http::HeaderValue::from_static("false"),
