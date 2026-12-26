@@ -11,12 +11,17 @@ use futures_util::StreamExt;
 
 use serde_json::{Value, json};
 use support::mock_upstream::{Received, echo, json_response};
-use support::router::{config_with_backend, image_body, messages_body};
+use support::router::{
+    assert_thread_refused, config_with_backend, image_body, messages_body, thread_body,
+};
 use support::{MockUpstream, TestRouter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const SUBSCRIPTION: &str = "Bearer sk-ant-oat01-subscription";
+
+/// A URL at which Claude Code is built to continue a thread (ADR-0027).
+const THREAD_URL: &str = "/v1/messages/threads/thread_01/messages?beta=true";
 
 /// A router with a backend at `backend`, intercepting with a fresh CA in
 /// `ca_dir` and both hosts' origin at `origin`.
@@ -55,6 +60,19 @@ fn client(router: &TestRouter, ca_dir: &Path) -> reqwest::Client {
         .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
         .build()
         .unwrap()
+}
+
+/// A subscription's `POST` of `body` to `path` on the intercepted API host.
+fn api_post(
+    router: &TestRouter,
+    ca_dir: &Path,
+    path: &str,
+    body: &Value,
+) -> reqwest::RequestBuilder {
+    client(router, ca_dir)
+        .post(format!("https://api.anthropic.com{path}"))
+        .header("authorization", SUBSCRIPTION)
+        .json(body)
 }
 
 /// A TCP server that writes back what it reads, one connection at a time.
@@ -184,6 +202,62 @@ async fn an_image_for_a_model_that_takes_none_is_refused_here_too() {
 }
 
 #[tokio::test]
+async fn a_threaded_request_for_a_routed_model_is_refused_here_too() {
+    let backend = MockUpstream::start(echo).await;
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+    for (path, body) in [
+        ("/v1/messages?beta=true", thread_body("smart")),
+        (THREAD_URL, messages_body("smart")),
+    ] {
+        assert_thread_refused(api_post(&router, ca.path(), path, &body), "smart", path).await;
+    }
+    assert!(backend.received().is_empty());
+    assert!(origin.received().is_empty());
+}
+
+#[tokio::test]
+async fn a_routed_model_stays_off_the_origin_on_any_messages_path() {
+    let backend = MockUpstream::start(echo).await;
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+    let path = "/v1/messages/later?beta=true";
+    let res = api_post(&router, ca.path(), path, &messages_body("smart"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(origin.received().is_empty());
+    let sent = backend.last();
+    assert_eq!(sent.path_and_query, path);
+    assert_ne!(sent.header("authorization"), Some(SUBSCRIPTION));
+}
+
+#[tokio::test]
+async fn a_thread_url_that_names_no_routed_model_reaches_the_origin_as_sent() {
+    let backend = MockUpstream::start(echo).await;
+    let origin = MockUpstream::start(echo).await;
+    let ca = tempfile::tempdir().unwrap();
+    let router = router(&backend.url(), &origin.url(), ca.path()).await;
+    let mut unnamed = messages_body("smart");
+    unnamed.as_object_mut().unwrap().remove("model");
+    for body in [messages_body("claude-opus-4-7"), unnamed] {
+        let res = api_post(&router, ca.path(), THREAD_URL, &body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "{body}");
+        let sent = origin.last();
+        assert_eq!(sent.path_and_query, THREAD_URL);
+        assert_eq!(sent.header("authorization"), Some(SUBSCRIPTION));
+        assert_eq!(sent.json(), body);
+    }
+    assert!(backend.received().is_empty());
+}
+
+#[tokio::test]
 async fn any_other_model_reaches_the_origin_as_sent() {
     let backend = MockUpstream::start(echo).await;
     let origin = MockUpstream::start(|_: &Received| {
@@ -192,7 +266,7 @@ async fn any_other_model_reaches_the_origin_as_sent() {
     .await;
     let ca = tempfile::tempdir().unwrap();
     let router = router(&backend.url(), &origin.url(), ca.path()).await;
-    let body = messages_body("claude-opus-4-7");
+    let body = thread_body("claude-opus-4-7");
 
     let res = client(&router, ca.path())
         .post("https://api.anthropic.com/v1/messages?beta=true")

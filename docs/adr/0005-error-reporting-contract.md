@@ -6,7 +6,8 @@ accepted; the prefix on relayed upstream error messages, the `request_id`
 fill and the consequence that Claude Code does not pattern-match on upstream
 messages superseded by ADR-0020; for a context overflow, the backend's status
 being kept superseded by ADR-0025; for a refusal of images, the backend's
-message and status being kept superseded by ADR-0026
+message and status being kept superseded by ADR-0026; for a request that
+carries a thread, the shape of the error document superseded by ADR-0027
 
 ## Context
 

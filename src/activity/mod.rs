@@ -139,7 +139,7 @@ impl Activity {
                 client: None,
                 betas: Vec::new(),
                 method: method.to_owned(),
-                path: path.to_owned(),
+                path: crate::text::cut(path, 200),
                 requested_model: None,
                 model: None,
                 matched: None,

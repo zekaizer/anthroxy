@@ -188,6 +188,22 @@ async fn handle(
         body_bytes = body.len(),
         "routed"
     );
+    // Not for passthrough - its origin may keep threads (ADR-0027).
+    let threaded = peek.thread || parts.uri.path().starts_with("/v1/messages/threads");
+    if threaded && backend.kind != BackendKind::Passthrough {
+        return Err(RouterError::Refused {
+            backend: backend.name.clone(),
+            reason: format!(
+                "the request belongs to a message thread and `{}` keeps no thread state; the client was told to send the whole conversation",
+                route.id
+            ),
+            message: format!(
+                "{} keeps no thread state; send the whole conversation to /v1/messages without `thread`",
+                short(&requested_model)
+            ),
+            code: Some(anthropic::THREAD_UNSUPPORTED),
+        });
+    }
     let user_agent = parts.headers.get(USER_AGENT).and_then(|v| v.to_str().ok());
     let images_refused = anthropic::images_refused(&requested_model, user_agent);
     if !route.images && parts.uri.path() == "/v1/messages" && anthropic::carries_image(&body) {
@@ -198,6 +214,7 @@ async fn handle(
                 route.id
             ),
             message: images_refused,
+            code: None,
         });
     }
     let target = route.target();

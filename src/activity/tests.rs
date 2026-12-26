@@ -29,6 +29,20 @@ fn routed(exchange: &Exchange, matched: Match) {
     );
 }
 
+#[test]
+fn a_long_path_is_kept_cut() {
+    let activity = Activity::new();
+    let _exchange = activity.begin(
+        "rtr_1",
+        Source::Client,
+        None,
+        "POST",
+        &format!("/v1/messages/{}", "a".repeat(4096)),
+        tokio::sync::watch::channel(false).1,
+    );
+    assert_eq!(activity.in_flight()[0].path.chars().count(), 201);
+}
+
 const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9,\"cache_read_input_tokens\":90,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n";
 
 #[tokio::test]

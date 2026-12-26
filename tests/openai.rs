@@ -15,7 +15,9 @@ use support::mock_upstream::{echo, json_response};
 use support::openai::{
     chunk, completion, config_with_openai_backend, events, frame, sse_response, usage_and_done,
 };
-use support::router::{TOKEN, assert_images_refused, config_with_backend, messages_body};
+use support::router::{
+    TOKEN, assert_images_refused, assert_thread_refused, config_with_backend, messages_body,
+};
 use support::{MockUpstream, TestRouter};
 
 fn claude_code_request(stream: bool) -> Value {
@@ -1576,6 +1578,17 @@ async fn an_openai_backends_refusal_of_images_is_worded_for_the_client() {
         let case = format!("HTTP {status}, stream {stream}");
         assert_images_refused(&router, &request, &case).await;
     }
+}
+
+#[tokio::test]
+async fn a_threaded_request_for_an_openai_backend_is_refused_without_it() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let mut request = claude_code_request(true);
+    request["thread"] = json!({"type": "create"});
+    let model = request["model"].as_str().unwrap();
+    assert_thread_refused(router.post("/v1/messages", &request), model, "create").await;
+    assert!(upstream.received().is_empty());
 }
 
 #[tokio::test]

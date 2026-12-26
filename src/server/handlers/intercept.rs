@@ -1,6 +1,6 @@
 //! Requests inside an intercepted connection (ADR-0023): a `[[models]]` model
-//! takes its route, the two model lists gain the configured models, and
-//! everything else is relayed to the host as it came.
+//! takes its route on every path under `/v1/messages`, the two model lists gain
+//! the configured models, and everything else is relayed to the host as it came.
 
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ async fn serve(
 
     if host == API_HOST
         && parts.method == Method::POST
-        && matches!(path, "/v1/messages" | "/v1/messages/count_tokens")
+        && (path == "/v1/messages" || path.starts_with("/v1/messages/"))
         && anthropic::peek(&body)
             .ok()
             .and_then(|peek| peek.model)

@@ -36,7 +36,10 @@ pub enum RouterError {
         source: DecodeError,
     },
     /// The route exists but the backend's API has no such operation.
-    #[error("{path} is not available on backend `{backend}` (kind = \"openai\")")]
+    #[error(
+        "{} is not available on backend `{backend}` (kind = \"openai\")",
+        short(path)
+    )]
     NotOnOpenAi { backend: String, path: String },
     /// A 2xx body the router cannot turn into a Messages response.
     #[error(
@@ -44,15 +47,17 @@ pub enum RouterError {
         cut(detail, 200)
     )]
     BadUpstreamResponse { backend: String, detail: String },
-    /// A request Claude Code changes and sends again once it reads `message`,
-    /// which is the whole message of the response; sending the same request
-    /// again would be refused again (ADR-0025). `reason` is what the operator
-    /// reads in the log and the console, cut.
+    /// A request Claude Code changes and sends again; the same request would be
+    /// refused again (ADR-0025, ADR-0027).
     #[error("{}", cut(reason, 300))]
     Refused {
         backend: String,
+        /// What the operator reads in the log and the console, cut.
         reason: String,
+        /// The whole message of the response.
         message: String,
+        /// `error.details.error_code` of the response.
+        code: Option<&'static str>,
     },
     /// An intercepted request could not be relayed to its host (ADR-0023).
     #[error("cannot reach {host}: {}", cut(detail, 300))]
@@ -89,6 +94,7 @@ impl RouterError {
             backend: backend.to_owned(),
             reason: failure.message,
             message,
+            code: None,
         }
     }
 
@@ -148,12 +154,13 @@ impl RouterError {
 
     pub fn into_response(self, request_id: &RequestId) -> Response {
         let status = self.status();
-        let message = match &self {
-            RouterError::Refused { message, .. } => message.clone(),
-            other => other.to_string(),
+        let (message, code) = match &self {
+            RouterError::Refused { message, code, .. } => (message.clone(), *code),
+            other => (other.to_string(), None),
         };
-        let body =
-            ErrorResponse::new(self.error_type(), message).with_request_id(request_id.as_str());
+        let body = ErrorResponse::new(self.error_type(), message)
+            .with_request_id(request_id.as_str())
+            .with_error_code(code);
         let mut response = (status, axum::Json(body)).into_response();
         if let Some(backend) = self.backend() {
             response.headers_mut().insert(
@@ -182,6 +189,7 @@ mod tests {
             backend: "lm".to_owned(),
             reason: format!("line one\n{message}"),
             message: message.clone(),
+            code: None,
         };
         let text = error.to_string();
         assert!(!text.contains('\n'), "{text}");
@@ -196,6 +204,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["error"]["type"], "invalid_request_error");
         assert_eq!(body["error"]["message"], message);
+        assert!(body["error"].get("details").is_none(), "{body}");
         assert_eq!(body["request_id"], "rtr_1");
     }
 
@@ -224,6 +233,11 @@ mod tests {
         let error = RouterError::NoRoute {
             method: "X".repeat(4096),
             path: format!("/v1/{}", "a".repeat(4096)),
+        };
+        assert!(error.to_string().len() < 200, "{}", error.to_string().len());
+        let error = RouterError::NotOnOpenAi {
+            backend: "lm".to_owned(),
+            path: format!("/v1/messages/{}", "a".repeat(4096)),
         };
         assert!(error.to_string().len() < 200, "{}", error.to_string().len());
     }

@@ -351,6 +351,30 @@ fn peek_reads_model_and_stream_only() {
 }
 
 #[test]
+fn peek_reads_whether_a_thread_is_set() {
+    for (body, thread) in [
+        (r#"{"model":"m","thread":{"type":"create"}}"#, true),
+        (
+            r#"{"model":"m","thread":{"type":"continue","previous_message_id":"msg_1"}}"#,
+            true,
+        ),
+        (r#"{"model":"m","thread":"create"}"#, true),
+        (r#"{"model":"m","thread":null}"#, false),
+        (r#"{"model":"m","messages":[]}"#, false),
+        (
+            r#"{"model":"m","thread":{"type":"create"},"thread":null}"#,
+            false,
+        ),
+        (
+            r#"{"model":"m","thread":null,"thread":{"type":"create"}}"#,
+            true,
+        ),
+    ] {
+        assert_eq!(peek(body.as_bytes()).unwrap().thread, thread, "{body}");
+    }
+}
+
+#[test]
 fn peek_reads_the_effort_and_lets_a_malformed_one_through() {
     let p = peek(br#"{"model":"m1","output_config":{"format":null,"effort":"xhigh"}}"#).unwrap();
     assert_eq!(p.effort.as_deref(), Some("xhigh"));

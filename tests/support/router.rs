@@ -122,20 +122,49 @@ pub async fn assert_images_refused(router: &TestRouter, body: &Value, case: &str
             "Could not process image".to_owned(),
         ),
     ] {
-        let res = router
+        let request = router
             .post("/v1/messages?beta=true", body)
-            .header("user-agent", agent)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), 400, "{case}, {agent}");
-        assert_eq!(res.headers()["x-should-retry"], "false");
-        assert_eq!(res.headers()["x-anthroxy-backend"], "mock");
-        assert_eq!(res.headers()["content-type"], "application/json");
-        let document: Value = res.json().await.unwrap();
-        assert_eq!(document["error"]["type"], "invalid_request_error");
+            .header("user-agent", agent);
+        let document = refusal(request, &format!("{case}, {agent}")).await;
         assert_eq!(document["error"]["message"], message, "{case}, {agent}");
     }
+}
+
+/// A [`messages_body`] that continues a message thread as Claude Code sends a
+/// tool step: the tool result alone, and no `tools`.
+pub fn thread_body(model: &str) -> Value {
+    let mut body = messages_body(model);
+    body["thread"] = json!({"type": "continue", "previous_message_id": "msg_01"});
+    body["messages"] = json!([{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "the note says banana"}
+    ]}]);
+    body
+}
+
+/// Sends `request` and checks that its thread is refused the way the API
+/// refuses one for a model that keeps none, in the code Claude Code acts on
+/// (ADR-0027). `case` names the request in a failure.
+pub async fn assert_thread_refused(request: reqwest::RequestBuilder, model: &str, case: &str) {
+    let document = refusal(request, case).await;
+    assert_eq!(
+        document["error"]["details"]["error_code"], "thread_unsupported_request",
+        "{case}: {document}"
+    );
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains(model), "{case}: {message}");
+}
+
+/// The error document of `request`, which the router must refuse as one not to
+/// be sent again unchanged.
+async fn refusal(request: reqwest::RequestBuilder, case: &str) -> Value {
+    let res = request.send().await.unwrap();
+    assert_eq!(res.status(), 400, "{case}");
+    assert_eq!(res.headers()["x-should-retry"], "false", "{case}");
+    assert_eq!(res.headers()["x-anthroxy-backend"], "mock", "{case}");
+    assert_eq!(res.headers()["content-type"], "application/json", "{case}");
+    let document: Value = res.json().await.unwrap();
+    assert_eq!(document["error"]["type"], "invalid_request_error", "{case}");
+    document
 }
 
 /// `data[].id` of a model list.

@@ -8,7 +8,8 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
 use support::router::{
-    TOKEN, assert_images_refused, config_with_backend, image_body, messages_body, model_ids,
+    TOKEN, assert_images_refused, assert_thread_refused, config_with_backend, image_body,
+    messages_body, model_ids, thread_body,
 };
 use support::{MockUpstream, TestRouter};
 
@@ -1172,6 +1173,22 @@ upstream_model = "mock-fast-v1"
     )
 }
 
+/// A passthrough origin's model list, holding `claude-opus-4-5` alone.
+fn opus_list() -> Response {
+    json_response(
+        200,
+        json!({
+            "data": [{
+                "id": "claude-opus-4-5",
+                "type": "model",
+                "display_name": "Opus",
+                "created_at": "2024-01-01T00:00:00Z"
+            }],
+            "has_more": false
+        }),
+    )
+}
+
 #[tokio::test]
 async fn v1_auth_none_serves_v1_without_a_router_token() {
     let upstream = MockUpstream::start(|req| {
@@ -1576,18 +1593,7 @@ async fn a_passthrough_backends_refusal_keeps_its_status_and_bytes() {
     ] {
         let upstream = MockUpstream::start(move |req| {
             if req.path_and_query.starts_with("/v1/models") {
-                json_response(
-                    200,
-                    json!({
-                        "data": [{
-                            "id": "claude-opus-4-5",
-                            "type": "model",
-                            "display_name": "Opus",
-                            "created_at": "2024-01-01T00:00:00Z"
-                        }],
-                        "has_more": false
-                    }),
-                )
+                opus_list()
             } else {
                 Response::builder()
                     .status(status)
@@ -2164,4 +2170,54 @@ async fn an_anthropic_backends_refusal_of_images_is_worded_for_the_client() {
         let case = format!("HTTP {status}");
         assert_images_refused(&router, &image_body("fast"), &case).await;
     }
+}
+
+#[tokio::test]
+async fn a_threaded_request_for_a_model_the_router_serves_is_refused_without_the_backend() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    for path in ["/v1/messages", "/v1/messages/count_tokens"] {
+        assert_thread_refused(router.post(path, &thread_body("fast")), "fast", path).await;
+    }
+    assert!(upstream.received().is_empty());
+}
+
+#[tokio::test]
+async fn a_long_model_name_does_not_reach_the_refusal_of_a_thread_in_full() {
+    let upstream = MockUpstream::start(echo).await;
+    let config = config_with_backend(&upstream.url(), "[routing]\ndefault_model = \"fast\"\n");
+    let router = TestRouter::start(&config).await;
+    let body = thread_body(&"m".repeat(4096));
+    let res = router.post("/v1/messages", &body).send().await.unwrap();
+    assert_eq!(res.status(), 400);
+    let text = res.text().await.unwrap();
+    assert!(text.len() < 400, "{text}");
+}
+
+#[tokio::test]
+async fn a_null_thread_is_none_and_reaches_the_backend_as_sent() {
+    let upstream = MockUpstream::start(echo).await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+    let mut body = messages_body("fast");
+    body["thread"] = Value::Null;
+    let res = router.post("/v1/messages", &body).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(upstream.last().json().get("thread"), Some(&Value::Null));
+}
+
+#[tokio::test]
+async fn a_passthrough_backend_receives_a_thread_as_sent() {
+    let upstream = MockUpstream::start(|req| {
+        if req.path_and_query.starts_with("/v1/models") {
+            opus_list()
+        } else {
+            echo(req)
+        }
+    })
+    .await;
+    let router = TestRouter::start(&passthrough_and_local(&upstream.url())).await;
+    let body = thread_body("claude-opus-4-5");
+    let res = router.post("/v1/messages", &body).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(upstream.last().json(), body);
 }
