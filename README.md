@@ -130,6 +130,33 @@ from 2.1.288 on, and `anthroxy env` prints it for a session started another way.
 Both are decided inside Claude Code, not by the router — [What
 Claude Code decides](docs/claude-code.md) explains them and the rest.
 
+## Beside a Claude subscription
+
+The setup above puts the router in Anthropic's place. To keep a subscription
+login and add local models next to it, in Claude Code or the desktop app, let
+the router be their HTTPS proxy instead. Add to the configuration:
+
+```toml
+[intercept]
+listen = "127.0.0.1:8788"
+```
+
+```sh
+anthroxy intercept init                  # its certificate authority, once
+anthroxy serve                           # restart it if it was running
+anthroxy claude --intercept              # one session through it
+anthroxy env --intercept --format json   # or: the settings for every session
+```
+
+A request for a `[[models]]` id takes its route. Everything else goes to
+Anthropic unchanged, under your own login. For the desktop app on Windows,
+`anthroxy intercept desktop-script` prints a PowerShell script that sets the app
+up, and undoes it with `-Undo`.
+
+A client set up this way has no other way out: while the router is down it
+reaches nothing, Anthropic included. [Intercepting](docs/intercept.md) has the
+details, and how to turn it off.
+
 ## Watching it run
 
 Open `http://localhost:8787/` (or whatever address Claude Code uses) in a
