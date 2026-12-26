@@ -45,25 +45,7 @@ pub fn decode(body: &[u8]) -> Result<Request, DecodeError> {
         .get("messages")
         .and_then(Value::as_array)
         .ok_or(DecodeError::Field("messages"))?;
-    // A tool marked `defer_loading` is invisible to the model until a
-    // `tool_reference` names it, so an unreferenced one is not sent.
-    let raw_tools = optional_array(root, "tools")?;
-    let referenced = if raw_tools.iter().any(deferred) {
-        referenced_tools(raw_messages)
-    } else {
-        HashSet::new()
-    };
-    let tools = raw_tools
-        .iter()
-        .filter(|tool| {
-            !deferred(tool)
-                || tool
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| referenced.contains(name))
-        })
-        .map(decode_tool)
-        .collect::<Result<Vec<_>, _>>()?;
+    let tools = offered_tools(optional_array(root, "tools")?, raw_messages)?;
     let mut definitions = Definitions {
         by_name: tools
             .iter()
@@ -74,7 +56,7 @@ pub fn decode(body: &[u8]) -> Result<Request, DecodeError> {
     let messages = raw_messages
         .iter()
         .enumerate()
-        .map(|(index, message)| decode_message(index, message, &mut definitions))
+        .filter_map(|(index, message)| decode_message(index, message, &mut definitions).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     let system = match root.get("system") {
         Some(Value::String(text)) => Some(text.clone()),
@@ -171,11 +153,13 @@ struct Definitions<'a> {
     spelled: HashSet<String>,
 }
 
+/// `None` for a system message with nothing to read: one that only changed
+/// which tools are offered, which [`offered_tools`] has settled.
 fn decode_message(
     index: usize,
     message: &Value,
     definitions: &mut Definitions,
-) -> Result<RequestMessage, DecodeError> {
+) -> Result<Option<RequestMessage>, DecodeError> {
     let role_name = field_str(message, "role")?;
     let role = match role_name {
         "user" => Role::User,
@@ -194,6 +178,9 @@ fn decode_message(
         Some(Value::Array(blocks)) => {
             let mut parts = Vec::new();
             for block in blocks {
+                if role == Role::System && tool_change(block).is_some() {
+                    continue;
+                }
                 if role == Role::Assistant
                     && let Some(text) = thinking_text(block)
                 {
@@ -213,11 +200,14 @@ fn decode_message(
             role: role_name.to_owned(),
         });
     }
-    Ok(RequestMessage {
+    if role == Role::System && parts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(RequestMessage {
         role,
         parts,
         reasoning,
-    })
+    }))
 }
 
 /// The text of a `thinking` block. `None` for any other block, and for one
@@ -411,18 +401,90 @@ fn deferred(tool: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// Every name a `tool_reference` block in the conversation carries.
-fn referenced_tools(messages: &[Value]) -> HashSet<&str> {
-    messages
+/// The tools the model may use after the last message, in the order they were
+/// declared. A Chat Completions request has one list for the whole
+/// conversation, so every change on the way settles into its last state: a
+/// tool marked `defer_loading` is held back until a `tool_reference` in a tool
+/// result or a `tool_addition` names it, a `tool_removal` withdraws a tool, and
+/// a `tool_addition` holding a definition declares one or replaces it. A name
+/// declared nowhere offers nothing.
+fn offered_tools(declared: &[Value], messages: &[Value]) -> Result<Vec<Tool>, DecodeError> {
+    let mut tools: Vec<(&Value, bool)> = declared
         .iter()
-        .filter_map(|message| message.get("content").and_then(Value::as_array))
-        .flatten()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-        .filter_map(|block| block.get("content").and_then(Value::as_array))
-        .flatten()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_reference"))
-        .filter_map(|block| block.get("tool_name").and_then(Value::as_str))
+        .map(|tool| (tool, !deferred(tool)))
+        .collect();
+    let named = |tool: &Value, name: &str| tool.get("name").and_then(Value::as_str) == Some(name);
+    let offer = |tools: &mut Vec<(&Value, bool)>, name: &str, offered: bool| {
+        for (tool, state) in tools {
+            if named(tool, name) {
+                *state = offered;
+            }
+        }
+    };
+    for (index, message) in messages.iter().enumerate() {
+        let system = message.get("role").and_then(Value::as_str) == Some("system");
+        for block in content_blocks(message) {
+            if block_type(block) == Some("tool_result") {
+                for name in content_blocks(block)
+                    .filter(|block| block_type(block) == Some("tool_reference"))
+                    .filter_map(|block| block.get("tool_name").and_then(Value::as_str))
+                {
+                    offer(&mut tools, name, true);
+                }
+            }
+            let Some(kind) = tool_change(block).filter(|_| system) else {
+                continue;
+            };
+            let tool = block.get("tool").ok_or(DecodeError::Field("tool"))?;
+            match (kind, field_str(tool, "type")?) {
+                (_, "tool_reference") => {
+                    let name = field_str(tool, "name")?;
+                    offer(&mut tools, name, kind == "tool_addition");
+                }
+                ("tool_addition", "tool_definition") => {
+                    let definition = tool
+                        .get("definition")
+                        .ok_or(DecodeError::Field("definition"))?;
+                    let name = field_str(definition, "name")?;
+                    let defined = (definition, !deferred(definition));
+                    match tools.iter_mut().find(|(tool, _)| named(tool, name)) {
+                        Some(known) => *known = defined,
+                        None => tools.push(defined),
+                    }
+                }
+                (_, other) => {
+                    return Err(DecodeError::UnsupportedBlock {
+                        index,
+                        block: format!("{kind} with a {}", short(other)),
+                    });
+                }
+            }
+        }
+    }
+    tools
+        .into_iter()
+        .filter(|(_, offered)| *offered)
+        .map(|(tool, _)| decode_tool(tool))
         .collect()
+}
+
+/// `tool_addition` or `tool_removal`, when `block` is one. A system message
+/// alone may carry them.
+fn tool_change(block: &Value) -> Option<&str> {
+    block_type(block).filter(|kind| matches!(*kind, "tool_addition" | "tool_removal"))
+}
+
+fn block_type(block: &Value) -> Option<&str> {
+    block.get("type").and_then(Value::as_str)
+}
+
+/// The blocks of `holder`'s `content`; none when it is a string.
+fn content_blocks(holder: &Value) -> impl Iterator<Item = &Value> {
+    holder
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
 }
 
 fn decode_tool(tool: &Value) -> Result<Tool, DecodeError> {
@@ -1081,5 +1143,135 @@ mod tests {
             .map(|tool| tool.name)
             .collect();
         assert_eq!(names, ["ToolSearch", "mcp__x__grep"]);
+    }
+
+    /// A request offering `Read`, holding `grep` back, with `messages` after a
+    /// first user turn.
+    fn with_held_back_tool(messages: Value) -> Value {
+        let mut v = base();
+        v["tools"] = json!([
+            {"name": "Read", "input_schema": {"type": "object"}},
+            {"name": "grep", "description": "Grep", "input_schema": {"type": "object"}, "defer_loading": true}
+        ]);
+        let all = v["messages"].as_array_mut().unwrap();
+        all.extend(messages.as_array().unwrap().iter().cloned());
+        v
+    }
+
+    fn tool_names(request: &Request) -> Vec<&str> {
+        request
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect()
+    }
+
+    /// A `tool_addition` or `tool_removal` of a declared tool.
+    fn change(kind: &str, name: &str) -> Value {
+        json!({"type": kind, "tool": {"type": "tool_reference", "name": name}})
+    }
+
+    #[test]
+    fn a_tool_addition_offers_the_tool_and_leaves_the_text() {
+        let request = decode_json(with_held_back_tool(json!([
+            {"role": "system", "content": [
+                {"type": "text", "text": "note"},
+                change("tool_addition", "grep"),
+                change("tool_addition", "never declared")
+            ]}
+        ])))
+        .unwrap();
+        assert_eq!(tool_names(&request), ["Read", "grep"]);
+        assert_eq!(request.tools[1].description.as_deref(), Some("Grep"));
+        assert_eq!(request.messages[1].parts, [Part::Text("note".into())]);
+    }
+
+    #[test]
+    fn a_system_message_of_tool_changes_alone_is_not_sent() {
+        let request = decode_json(with_held_back_tool(json!([
+            {"role": "system", "content": [change("tool_addition", "grep")]},
+            {"role": "assistant", "content": "ok"}
+        ])))
+        .unwrap();
+        let roles: Vec<Role> = request.messages.iter().map(|m| m.role).collect();
+        assert_eq!(roles, [Role::User, Role::Assistant]);
+        assert_eq!(tool_names(&request), ["Read", "grep"]);
+    }
+
+    #[test]
+    fn the_last_change_to_a_tool_decides() {
+        let turn = |kind: &str, name: &str| {
+            json!([
+                {"role": "system", "content": [change(kind, name)]},
+                {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": "go on"}
+            ])
+        };
+        let mut messages = turn("tool_removal", "Read");
+        let removed = decode_json(with_held_back_tool(messages.clone())).unwrap();
+        assert!(removed.tools.is_empty());
+
+        let all = messages.as_array_mut().unwrap();
+        all.extend(turn("tool_addition", "Read").as_array().unwrap().clone());
+        let offered_again = decode_json(with_held_back_tool(messages)).unwrap();
+        assert_eq!(tool_names(&offered_again), ["Read"]);
+    }
+
+    #[test]
+    fn a_removal_withdraws_a_tool_a_search_found() {
+        let request = decode_json(with_held_back_tool(json!([
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "ToolSearch", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [
+                {"type": "tool_reference", "tool_name": "grep"}
+            ]}]},
+            {"role": "system", "content": [change("tool_removal", "grep")]}
+        ])))
+        .unwrap();
+        assert_eq!(tool_names(&request), ["Read"]);
+    }
+
+    #[test]
+    fn a_tool_defined_in_a_message_is_offered_and_replaces_its_name() {
+        let define = |definition: Value| json!({"type": "tool_addition", "tool": {"type": "tool_definition", "definition": definition}});
+        let request = decode_json(with_held_back_tool(json!([
+            {"role": "system", "content": [
+                define(json!({"name": "query", "description": "SQL", "input_schema": {"type": "object"}})),
+                define(json!({"name": "Read", "description": "newer", "input_schema": {"type": "object"}})),
+                define(json!({"name": "held", "input_schema": {"type": "object"}, "defer_loading": true}))
+            ]}
+        ])))
+        .unwrap();
+        assert_eq!(tool_names(&request), ["Read", "query"]);
+        assert_eq!(request.tools[0].description.as_deref(), Some("newer"));
+        assert_eq!(request.tools[1].description.as_deref(), Some("SQL"));
+    }
+
+    #[test]
+    fn a_tool_change_this_backend_cannot_follow_is_an_error() {
+        let mcp = json!({"type": "tool_addition", "tool": {"type": "mcp_toolset_reference", "server_name": "s"}});
+        assert_eq!(
+            decode_json(with_held_back_tool(
+                json!([{"role": "system", "content": [mcp]}])
+            )),
+            Err(DecodeError::UnsupportedBlock {
+                index: 1,
+                block: "tool_addition with a mcp_toolset_reference".into()
+            })
+        );
+        assert_eq!(
+            decode_json(with_held_back_tool(json!([
+                {"role": "user", "content": [change("tool_addition", "grep")]}
+            ]))),
+            Err(DecodeError::UnsupportedBlock {
+                index: 1,
+                block: "tool_addition".into()
+            })
+        );
+        assert_eq!(
+            decode_json(with_held_back_tool(json!([
+                {"role": "system", "content": [{"type": "tool_addition"}]}
+            ]))),
+            Err(DecodeError::Field("tool"))
+        );
     }
 }

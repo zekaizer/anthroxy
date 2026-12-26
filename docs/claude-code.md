@@ -223,6 +223,14 @@ with `tool_reference` blocks; the referenced tools' full definitions appear in
 `tools` from the next request on, still marked `defer_loading`. A deferred
 tool that was never referenced is never sent.
 
+A session on `api.anthropic.com`, which one through the intercepting listener
+is, defers without the variable. Seen in the desktop app 20.3155.1 with Claude
+Code 2.1.358: some of a connector's tools are offered from the first turn by
+`tool_addition` blocks in a system message after the user's, with their
+definitions in `tools` marked `defer_loading`. The client is also built to send
+a definition inside such a block, and `tool_removal`. The router follows all
+three for an `openai` backend and passes them on to an `anthropic` one.
+
 Two model families are excluded whatever the setting: `claude-3-5-haiku` and
 `claude-3-haiku`.
 

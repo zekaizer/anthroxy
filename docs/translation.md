@@ -67,10 +67,15 @@ backend kind.
    Chat Completions server would never expand the reference itself (once per
    request; a repeated reference is written by name alone, and `</` inside a
    definition is escaped so it cannot close the line); a tool
-   marked `defer_loading` that no `tool_reference` names is left out, as the
-   Anthropic API keeps it from the model too; a block a role cannot carry, a
-   field of the wrong type, or a block type the IR has no place for is a 400
-   rather than a silent loss.
+   marked `defer_loading` that nothing names is left out, as the Anthropic API
+   keeps it from the model too; a `tool_addition` or `tool_removal` in a system
+   message changes which tools are sent, by name or with a definition of its
+   own, and is not text the model reads (Chat Completions has one list of tools
+   per request, so the state after the last message is what is sent, and a
+   system message holding nothing else is left out); a block a role cannot
+   carry, a field of the wrong type, a tool change that names an MCP connector's
+   tools, or a block type the IR has no place for is a 400 rather than a silent
+   loss.
 3. `openai::encode_request` writes `ir::Request` as a Chat Completions body: the
    system text first (a mid-conversation `system` message stays in place,
    or, per the backend's `mid_conversation_system`, is folded into that

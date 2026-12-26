@@ -128,7 +128,8 @@ fn value(rng: &mut Rng, depth: usize) -> String {
 
 /// A Messages request whose tool definitions and tool-result content are
 /// random, so the paths behind a valid envelope are reached: tool_reference
-/// expansion, deferred-tool filtering, tool-result images and documents.
+/// expansion, deferred-tool filtering, tools a system message adds, tool-result
+/// images and documents.
 #[test]
 fn the_request_decoder_survives_arbitrary_tools_and_tool_results() {
     let mut rng = Rng(0x2026_0921);
@@ -137,11 +138,16 @@ fn the_request_decoder_survives_arbitrary_tools_and_tool_results() {
             concat!(
                 "{{\"model\":\"m\",\"messages\":[",
                 "{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"content\":{}}}]}},",
-                "{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"u\",\"content\":[{{\"type\":\"tool_reference\",\"tool_name\":{}}}]}}]}}",
+                "{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"u\",\"content\":[{{\"type\":\"tool_reference\",\"tool_name\":{}}}]}}]}},",
+                "{{\"role\":\"system\",\"content\":[{{\"type\":\"tool_{}\",\"tool\":{{\"type\":\"tool_{}\",\"name\":{},\"definition\":{}}}}}]}}",
                 "],\"tools\":[{{\"name\":{},\"description\":{},\"input_schema\":{},\"defer_loading\":{}}},{}]}}"
             ),
             value(&mut rng, 3),
             rng.pick(&ATOMS),
+            rng.pick(&["addition", "removal"]),
+            rng.pick(&["reference", "definition"]),
+            rng.pick(&ATOMS),
+            value(&mut rng, 3),
             rng.pick(&ATOMS),
             value(&mut rng, 2),
             value(&mut rng, 3),
