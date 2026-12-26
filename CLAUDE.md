@@ -129,7 +129,7 @@ link or code span that does not fit are left as they are.
   emits, or body capture.
 - `docs/claude-code.md` — read when a question is about what Claude Code does
   before the router sees a request: which models reach its picker, the context
-  window it assumes, whether MCP tools are deferred.
+  window it assumes, whether MCP tools are deferred, when it threads requests.
 - `docs/console-design.md` — read before changing `server/console/assets/`: the
   token scales, the badge taxonomy, what colour is allowed to mean, and how a
   change is checked (`scripts/console-check`).

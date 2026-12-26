@@ -47,7 +47,7 @@ even where it is trusted.
 
 | `CONNECT` to | Inside it | Result |
 | --- | --- | --- |
-| `api.anthropic.com:443` | `POST /v1/messages` or `/v1/messages/count_tokens` naming a `[[models]]` id or alias | Routed like any request to the main listener: backend credential, translation, `emulate`, statistics, the console. |
+| `api.anthropic.com:443` | `POST /v1/messages`, or any path under it, naming a `[[models]]` id or alias | Routed like any request to the main listener: backend credential, translation, `emulate`, statistics, the console. |
 | | `GET /api/claude_cli/bootstrap` | Relayed, then `[[models]]` appended to `additional_model_options`. |
 | | anything else | Relayed to Anthropic unchanged, the client's credential included. |
 | `claude.ai:443` | `GET /edge-api/bootstrap/<org>/app_start` | Relayed, then `[[models]]` appended to the desktop picker's Code lists. |
@@ -79,6 +79,12 @@ even where it is trusted.
   `claude.ai/api/organizations/<org>/dust/generate_title_and_branch` for the
   session title. A turn's main request, and the auxiliary requests that name
   the session's model, go to the backend.
+- Claude Code threads its requests to `api.anthropic.com`
+  ([Message threads](claude-code.md#message-threads)). A routed request that
+  belongs to a thread is refused with a code the client acts on
+  ([HTTP API](http-api.md)): it sends a local model the whole conversation from
+  then on, for one refused request per model per session. Anthropic's own
+  models keep their threads.
 
 ## Choosing a local model
 

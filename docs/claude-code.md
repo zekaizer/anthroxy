@@ -169,6 +169,36 @@ words the router knows ([Translation](translation.md#errors)).
 To free a session stuck behind a router that does neither, select a model that
 takes images, run `/compact`, and switch back (measured on both versions).
 
+## Message threads
+
+Claude Code 2.1.358 threads its requests when it talks to `api.anthropic.com`,
+which it does through the intercepting listener, with beta
+`message-threads-2026-08-12`. With `ANTHROPIC_BASE_URL` naming the router it
+sends no thread. The desktop app 20.3155.1 runs the same Claude Code in its
+Code sessions and behaves the same. A threaded request carries a top-level
+`thread`: `{"type": "create"}` with the whole conversation, or
+`{"type": "continue", "previous_message_id": …}` with only what followed that
+response. A continue sent on a tool step holds the tool result alone, and no
+`tools`; the API keeps the rest.
+
+Measured with a backend that answers threaded requests of a three-tool turn as
+follows:
+
+| The answer to a threaded request | What the client does |
+| --- | --- |
+| The reply of a backend that reads the request as the whole conversation | The tool step's continue reaches it with one message and no tools. It answers without the conversation or fails; the client sends the same continue once more, then the turn fails. |
+| HTTP 400, `error.details.error_code` `thread_unsupported_request`, `x-should-retry: false` | Sends the turn again without `thread`, and sends that model no `thread` for the rest of the session. Anthropic models in the same session keep their threads. |
+| HTTP 400 without a code | Creates a new thread for that request, and tries a continue again at the next tool step. |
+| HTTP 404, `thread_not_found` | The same. |
+| Response ids that do not start with `msg_` | Never sends a continue. |
+
+The client is also built to continue a thread at
+`/v1/messages/threads/<id>/messages`, with beta `message-threads-2026-12-01`. It
+was not seen doing so, and how it takes a refusal there is not known.
+
+The router answers the second for every model it serves (ADR-0027). With
+`--debug-file`, the client logs its decisions on lines that start `[tether]`.
+
 ## MCP tools: sent up front, or loaded on demand
 
 Claude Code defers MCP tool definitions — sending a small `ToolSearch` tool and
