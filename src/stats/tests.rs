@@ -429,6 +429,49 @@ fn fallbacks_are_the_names_the_default_model_or_nothing_served() {
     );
 }
 
+/// A record of a request whose turn the client sends again in another form.
+fn asked_to_resend(at: &str, model: &str) -> StatsRecord {
+    let mut asked = record(at, Some(model));
+    asked.status = Some(400);
+    asked.outcome = Outcome::AskedToResend;
+    asked.attempts = None;
+    asked.usage = None;
+    asked
+}
+
+#[test]
+fn a_request_the_client_was_told_to_send_another_way_is_in_no_figure() {
+    let mut asked = asked_to_resend("2026-09-10T08:00:00Z", "fast");
+    asked.requested_model = Some("claude-haiku-4-5".into());
+    asked.matched = Some("default".into());
+    let mut resent = record("2026-09-11T08:00:00Z", Some("fast"));
+    resent.requested_model = Some("claude-haiku-4-5".into());
+    resent.matched = Some("default".into());
+    let mut refused = record("2026-09-11T09:00:00Z", Some("fast"));
+    refused.status = Some(400);
+    refused.outcome = Outcome::Error;
+    let now = ts("2026-09-11T12:00:00Z");
+    let counted = [resent, refused];
+    let mut records = vec![asked, asked_to_resend("2026-09-11T08:30:00Z", "smart")];
+    records.extend(counted.clone());
+
+    for range in [Range::Day, Range::All] {
+        let report = aggregate(&records, range, now);
+        assert_eq!((report.total.requests, report.total.errors), (2, 1));
+        assert_eq!(report, aggregate(&counted, range, now));
+    }
+}
+
+#[test]
+fn a_range_holding_only_requests_told_to_go_another_way_is_an_empty_one() {
+    let asked = [asked_to_resend("2026-09-11T08:00:00Z", "fast")];
+    let now = ts("2026-09-11T12:00:00Z");
+    assert_eq!(
+        aggregate(&asked, Range::All, now),
+        aggregate(&[], Range::All, now)
+    );
+}
+
 #[test]
 fn a_line_written_before_matched_existed_reads_as_unknown() {
     let mut line = serde_json::to_value(record("2026-09-11T08:00:00Z", Some("fast"))).unwrap();

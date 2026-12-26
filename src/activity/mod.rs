@@ -41,6 +41,9 @@ pub enum Outcome {
     Complete,
     /// The router, the backend or the stream reported a failure.
     Error,
+    /// The router told the client to send the turn in another form, which it
+    /// does as an exchange of its own (ADR-0027).
+    AskedToResend,
     ClientDisconnected,
 }
 
@@ -95,6 +98,7 @@ pub struct ExchangeView {
     pub stop_reason: Option<String>,
     /// `None` while in flight.
     pub outcome: Option<Outcome>,
+    /// What failed, or why the client was asked to resend.
     pub error: Option<String>,
     /// The upstream error body, up to [`ERROR_BODY_BYTES`].
     pub error_body: Option<String>,

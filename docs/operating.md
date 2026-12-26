@@ -37,7 +37,10 @@ networking is set to `mirrored`.
   retries, credential refreshes, `header command failed` (attempt, duration,
   cause with the command's stderr), client disconnects, upstream errors. A
   `header_command` that worked logs `header command ran` at `debug` with the
-  header names it set; its values are never logged.
+  header names it set; its values are never logged. `asked the client to resend
+  without a thread` is no failure and is logged at `INFO`: Claude Code sends the
+  same turn again without its
+  [message thread](claude-code.md#message-threads).
 - **Credentials.** `anthroxy credential` runs every backend's credential command
   through the same code the router uses and reports what came back; `--reveal`
   prints values unmasked instead of `sk-a…9999 (108 chars)`. A command that

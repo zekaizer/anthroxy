@@ -135,6 +135,22 @@ above, with the backend's sentence in parentheses
 vLLM-style refusal on HTTP 500 left no gap over 0.1 s between Claude Code's
 requests.
 
+## A backend that cannot be reached
+
+Claude Code takes a 502 as temporary and sends the request again about 10 times,
+unless it carries `x-should-retry: false`. Under `claude -p` nothing is shown
+until the last one has failed. Measured on 2.1.358 with the router in front of a
+backend that cannot be connected to, under its default `[upstream]` settings:
+
+| The backend | 502 without the header | 502 with `x-should-retry: false` |
+| --- | --- | --- |
+| refuses the connection | error shown after 193 s | after 0.9 s, one request |
+| never answers the connection attempt | after 308 s | after 10.1 s, one request |
+
+The router sends the header once it has given up connecting (ADR-0030), so the
+time left is its own: `upstream.retries` for a refused connection,
+`upstream.connect_timeout` for a silent host.
+
 ## Images on a model that takes none
 
 Claude Code sends every image in the conversation again with each request, and
@@ -233,6 +249,29 @@ three for an `openai` backend and passes them on to an `anthropic` one.
 
 Two model families are excluded whatever the setting: `claude-3-5-haiku` and
 `claude-3-haiku`.
+
+## The billing line ahead of the system prompt
+
+Claude Code puts a block of its own first in `system`, meant for Anthropic and
+not for the model:
+
+    x-anthropic-billing-header: cc_version=…; cc_entrypoint=…; cch=287dc; …
+
+Measured with 2.1.358: in an intercepted subscription session `cch` is
+different in every request; with `ANTHROPIC_BASE_URL` there is no `cch` and the
+line stays the same through a session.
+
+A server that caches prompt prefixes compares from the first token, so a line
+that changes there makes it read the whole prompt again on every turn. Measured
+on oMLX with a desktop session of 61k tokens: 82.6 s for the second request
+through its Chat Completions API, 0.8 s once the line was the same.
+
+- On a `kind = "openai"` backend the router leaves the block out.
+- On a `kind = "anthropic"` backend it is relayed: the server may be one that
+  reads it. oMLX's Messages API is not affected by it (0.4 s for a second turn
+  either way); other servers were not measured.
+- `CLAUDE_CODE_ATTRIBUTION_HEADER=0` makes Claude Code leave it out, for every
+  model of the session, Anthropic's included.
 
 ## Other environment variables worth knowing
 

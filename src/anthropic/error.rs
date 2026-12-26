@@ -198,9 +198,10 @@ impl ErrorResponse {
 }
 
 /// The header that tells Claude Code whether to send a refused request again.
-/// It sends a 400 again when the header says `true`, and compacts at once on a
-/// 5xx when it says `false`; a failure the client acts on
-/// ([`FailureKind::client_acts`]) is answered with `false`.
+/// It sends a 400 again when the header says `true`, and acts on a 5xx at once
+/// when it says `false`; a failure the client acts on
+/// ([`FailureKind::client_acts`]) is answered with `false`, and so is a request
+/// whose backend cannot be connected to (ADR-0030).
 pub static SHOULD_RETRY: HeaderName = HeaderName::from_static("x-should-retry");
 
 /// The status the client is answered with for `failure`, refused with

@@ -51,13 +51,16 @@ backend kind.
 
 ## Request
 
-1. `proxy.rs` peeks `model` and `stream`, routes, applies `drop_fields` to the
-   Anthropic body, and hands the body to `handlers/openai.rs` when the backend
-   is an `openai` one. `count_tokens` stops here with a 404: Chat Completions
-   has no such call.
+1. `proxy.rs` peeks `model` and `stream`, routes, applies the backend's
+   `drop_fields` and the model's `drop_tools` to the Anthropic body, and hands
+   the body to `handlers/openai.rs` when the backend is an `openai` one.
+   `count_tokens` stops here with a 404: Chat Completions has no such call.
 2. `anthropic::decode` turns the Messages request into `ir::Request`. This is
    where Anthropic-only things are settled: `system` (string or blocks) becomes
-   one text; content blocks become typed parts (text, image, tool use, tool
+   one text, without the `x-anthropic-billing-header:` block Claude Code puts
+   first, which changes per request and would defeat a server's prefix cache
+   ([why](claude-code.md#the-billing-line-ahead-of-the-system-prompt));
+   content blocks become typed parts (text, image, tool use, tool
    result with its images kept apart); a `thinking` block keeps its text as
    the turn's reasoning, `redacted_thinking` and `cache_control` are dropped; a
    `document` becomes its text or a note saying it was omitted; a

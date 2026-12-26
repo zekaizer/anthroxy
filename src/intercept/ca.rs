@@ -212,6 +212,11 @@ impl Authority {
         seen
     }
 
+    /// The CA certificate.
+    pub fn certificate(&self) -> &CertificateDer<'static> {
+        &self.ca
+    }
+
     /// The CA certificate's SHA-256 fingerprint, as a trust store shows it:
     /// upper-case hex pairs joined by colons.
     pub fn fingerprint(&self) -> String {

@@ -459,12 +459,21 @@ function outcomeLabel(view) {
   if (!view.outcome) return "in flight";
   if (view.outcome === "complete") return "complete";
   if (view.outcome === "client_disconnected") return "client left";
+  if (view.outcome === "asked_to_resend") return "asked to resend";
   return "error";
 }
 
 function outcomeBadge(view) {
   const label = outcomeLabel(view);
-  return badge(label, { "in flight": "info", complete: "ok", "client left": "warn" }[label] || "err");
+  return badge(label, { "in flight": "info", complete: "ok", "client left": "warn", "asked to resend": "" }[label] ?? "err");
+}
+
+/// The status of an exchange, coloured unless the router asked the client to
+/// resend: that 400 is a step of a turn that goes on.
+function exchangeStatus(view) {
+  return view.outcome === "asked_to_resend"
+    ? h("span", { class: "badge http" }, String(view.status))
+    : statusBadge(view.status);
 }
 
 /// An attempt count is a number, not a state. Only an abnormal one is marked.
@@ -1223,7 +1232,7 @@ function requests(view, selected) {
           h("td", { class: "mono model" }, modelCell(v, effort), pathNote(v),
             v.source === "console" ? h("div", null, kindBadge("console")) : null),
           h("td", { class: "wrap-anywhere" }, v.backend || "–", h("div", { class: "sub mono" }, v.upstream_model || "")),
-          h("td", null, statusBadge(v.status), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null),
+          h("td", null, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null),
           h("td", { class: "num" }, fmt.ms(v.ttfb_ms)),
           h("td", { class: "num" }, fmt.ms(v.duration_ms)),
           h("td", { class: "num" }, v.usage ? `${fmt.int(v.usage.input)} / ${fmt.int(v.usage.output)}` : "–",
@@ -1458,7 +1467,7 @@ async function showRequest(target, id, scroll) {
         v.output_tokens_per_second ? fact("Output speed", fmt.rate(v.output_tokens_per_second)) : null,
         fact("Body", fmt.bytes(v.bytes)),
         fact("Outcome", outcomeBadge(v))),
-      v.error ? [h("h3", null, "Error"), h("pre", null, v.error)] : null,
+      v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
       v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
         h("div", { class: "hint" }, hint.summary, hint.snippet ? snippet(hint.snippet) : null))] : null,
       v.error_body ? [h("h3", null, "Upstream error body"), h("pre", null, prettyJson(v.error_body))] : null));
@@ -2118,12 +2127,17 @@ function interceptAbsent(status) {
 
 /// A button that saves the CA's certificate, saying in `failed` when it cannot.
 function caDownload(failed) {
-  const button = h("button", { type: "button", class: "small" }, "Download ca.pem");
+  return fileDownload("ca.pem", "/api/intercept/ca.pem", "anthroxy-intercept-ca.pem", failed);
+}
+
+/// A button that saves `path`'s answer as `file`, saying in `failed` when it cannot.
+function fileDownload(label, path, file, failed) {
+  const button = h("button", { type: "button", class: "small" }, `Download ${label}`);
   button.addEventListener("click", async () => {
     try {
-      const res = await api("/api/intercept/ca.pem", { raw: true });
+      const res = await api(path, { raw: true });
       const url = URL.createObjectURL(await res.blob());
-      const link = h("a", { href: url, download: "anthroxy-intercept-ca.pem", class: "offscreen" });
+      const link = h("a", { href: url, download: file, class: "offscreen" });
       document.body.append(link);
       link.click();
       link.remove();
@@ -2146,9 +2160,7 @@ function interceptSetup(data, status, failed) {
   // unless that is loopback, which another machine cannot use.
   const page = location.hostname;
   const pageLoopback = page === "localhost" || page === "[::1]" || page.startsWith("127.");
-  const reachedAt = host === "0.0.0.0" || host === "::"
-    ? (pageLoopback ? "<this machine's address>" : page)
-    : host;
+  const everyInterface = host === "0.0.0.0" || host === "::";
 
   const others = seen.peers.map((peer) => peer.ip).filter((ip) => ip !== "127.0.0.1" && ip !== "::1");
   let listener;
@@ -2168,21 +2180,36 @@ function interceptSetup(data, status, failed) {
   }
 
   const apiTerminated = seen.connections.terminated["api.anthropic.com"] || 0;
+  // A connection is counted before the client has judged the certificate, and
+  // Node judges it after the handshake: only a request says it was accepted.
+  const apiServed = (seen.requests.relayed["api.anthropic.com"] || 0) + seen.requests.routed;
   // Both ways in stay on the page once one worked: the launcher is how a
-  // further session is started without the settings.
+  // further session is started without the settings, and the settings change
+  // with [[models]].
   const launcher = [
     h("p", { class: "note" }, "One session at a time, without touching settings; it checks the listener and the CA first, and whatever follows goes to claude:"),
     snippet(data.launcher),
   ];
-  const claudeCode = apiTerminated
-    ? setupStep("done", "Claude Code",
-      h("p", { class: "note" }, `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com terminated here since the router started.`),
-      launcher)
-    : setupStep("todo", "Point Claude Code at it",
+  const settings = [
+    h("p", { class: "note" }, "Or for every session, in ", h("code", null, "~/.claude/settings.json"),
+      " on this machine (for a desktop app's session over SSH or inside WSL, on that side):"),
+    snippet(JSON.stringify(data.settings, null, 2)),
+  ];
+  let claudeCode;
+  if (apiServed) {
+    claudeCode = setupStep("done", "Claude Code",
+      h("p", { class: "note" }, `${fmt.int(apiServed)} request(s) to api.anthropic.com came through here since the router started.`),
       launcher,
-      h("p", { class: "note" }, "Or for every session, in ", h("code", null, "~/.claude/settings.json"),
-        " on this machine (for a desktop app's SSH session, on that remote machine):"),
-      snippet(JSON.stringify(data.settings, null, 2)));
+      h("details", null, h("summary", null, "Settings for every session, model windows included"), settings));
+  } else if (apiTerminated) {
+    claudeCode = setupStep("check", "Claude Code",
+      h("p", { class: "note" },
+        `${fmt.int(apiTerminated)} connection(s) to api.anthropic.com ended here without a request, as they do when the client does not trust the certificate: `,
+        h("code", null, "NODE_EXTRA_CA_CERTS"), " has to name this router's ca.pem."),
+      launcher, settings);
+  } else {
+    claudeCode = setupStep("todo", "Point Claude Code at it", launcher, settings);
+  }
 
   const model = status.models[0] ? status.models[0].id : "<id>";
   const routed = seen.requests.routed
@@ -2193,28 +2220,44 @@ function interceptSetup(data, status, failed) {
       snippet(`/model ${model}`));
 
   const appStart = seen.lists.app_start;
+  const script = "anthroxy-desktop.ps1";
+  const scriptDownload = () => fileDownload(script,
+    `/api/intercept/desktop.ps1${everyInterface && !pageLoopback ? `?host=${encodeURIComponent(page)}` : ""}`, script, failed);
+  const run = `powershell -ExecutionPolicy Bypass -File "$HOME\\Downloads\\${script}"`;
+  // Stays once the step is done: that is when there is something to take back.
+  const kept = [
+    h("p", { class: "note" }, "If the Windows script set this up and [[models]] change, delete the old copy, save a new one and run that: ", scriptDownload()),
+    h("p", { class: "note" }, "To take it back:"),
+    snippet(`${run} -Undo`),
+  ];
   let desktop;
   if (appStart && appStart.result === "rewritten") {
     desktop = setupStep("done", "The desktop app's picker",
-      h("p", { class: "note" }, `It lists ${fmt.int(appStart.added)} [[models]] model(s), as of `, rel(appStart.at), "."));
+      h("p", { class: "note" }, `It lists ${fmt.int(appStart.added)} [[models]] model(s), as of `, rel(appStart.at), "."),
+      kept);
   } else if (appStart) {
     desktop = setupStep("check", "The desktop app's picker",
       h("p", { class: "note" }, appStart.result === "unchanged"
         ? "The app's model list came through, but gained no row: its shape was not the one expected, or it lists every model already."
-        : `The app's model list answered HTTP ${appStart.status}; the picker keeps what it had.`));
+        : `The app's model list answered HTTP ${appStart.status}; the picker keeps what it had.`),
+      kept);
   } else {
-    desktop = setupStep("optional", "Named rows in the desktop app's picker",
+    desktop = setupStep("optional", "Set up the desktop app on Windows",
       h("p", { class: "note" }, "Without this, ", h("code", null, `/model ${model}`),
-        " works in a desktop session too, shown as an unsupported model. For named rows, on the desktop app's machine:"),
-      h("p", { class: "note" }, "1. Trust the certificate authority (Windows, as administrator, in the folder the file was saved to): ", caDownload(failed)),
-      snippet("certutil -addstore -f Root anthroxy-intercept-ca.pem"),
+        " works in a desktop session too, shown as an unsupported model. The script gives the app's picker named rows and its sessions the models' windows. On the Windows machine the app runs on, the host of a router in WSL2 included:"),
+      h("p", { class: "note" }, "1. Save the script: ", scriptDownload()),
+      h("p", { class: "note" }, "2. Run it in a PowerShell window, not one opened as administrator. It has Windows ask for administrator rights to trust the certificate authority and to send this one app through the listener:"),
+      snippet(run),
+      h("p", { class: "note" }, "3. Quit the app from its tray icon and open it again. This step is done once its model list comes through."),
+      h("p", { class: "note" }, "The app's sessions inside WSL or over SSH do not get any of this: they need the Claude Code settings above on that side."),
       loopback
-        ? [h("p", { class: "note" }, "2. This listener is on loopback: open a tunnel from that machine, and set its system proxy to the tunnel's end:"),
-          snippet(`ssh -N -L ${port}:127.0.0.1:${port} <this machine>`),
-          snippet(`https=127.0.0.1:${port}`)]
-        : [h("p", { class: "note" }, "2. Set its system proxy (the https= prefix keeps plain HTTP off the router):"),
-          snippet(`https=${reachedAt}:${port}`)],
-      h("p", { class: "note" }, "3. Restart the desktop app. This step is done once its model list comes through."));
+        ? h("p", { class: "note" }, "An app on another machine does not reach this loopback listener: set ", h("code", null, "listen"), " to a LAN address and ",
+          h("code", null, "allow"), " to that machine, or keep ", h("code", null, `ssh -N -L ${port}:127.0.0.1:${port} <this machine>`), " running there.")
+        : everyInterface && pageLoopback
+          ? h("p", { class: "note" }, "For an app on another machine, download the script from this page opened at this machine's address.")
+          : null,
+      h("p", { class: "note" }, "Certificate and proxy hold for every account of that machine. To take it all back:"),
+      snippet(`${run} -Undo`));
   }
 
   return panel("Setup", null,

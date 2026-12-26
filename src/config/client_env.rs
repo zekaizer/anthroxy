@@ -2,7 +2,7 @@
 //! settings it reads per model, rendered for a POSIX shell, PowerShell or
 //! `settings.json`.
 
-use std::net::Ipv6Addr;
+use std::net::{Ipv6Addr, SocketAddr};
 
 use super::{Config, EnvSecretError};
 
@@ -20,14 +20,14 @@ pub enum EnvFormat {
 /// The host clients use: `explicit` when given, else the address
 /// `server.listen` binds, `localhost` when it binds every interface.
 pub fn host(config: &Config, explicit: Option<&str>) -> String {
-    explicit
-        .map(bracket_ipv6)
-        .unwrap_or_else(|| listen_host(config.server.listen))
+    listen_host(config.server.listen, explicit)
 }
 
-/// The host a client on this machine reaches `listen` at: `localhost` when
-/// it binds every interface.
-fn listen_host(listen: std::net::SocketAddr) -> String {
+/// [`host`] for any listener's address.
+fn listen_host(listen: SocketAddr, explicit: Option<&str>) -> String {
+    if let Some(host) = explicit {
+        return bracket_ipv6(host);
+    }
     match listen.ip() {
         ip if ip.is_unspecified() => "localhost".to_owned(),
         ip => bracket_ipv6(&ip.to_string()),
@@ -37,6 +37,12 @@ fn listen_host(listen: std::net::SocketAddr) -> String {
 /// `http://<host>:<listen port>`.
 pub fn base_url(config: &Config, host: &str) -> String {
     format!("http://{host}:{}", config.server.listen.port())
+}
+
+/// `http://<host>:<port>` of the intercepting listener at `listen`, with
+/// `explicit` as in [`host`].
+pub(crate) fn proxy_url(listen: SocketAddr, explicit: Option<&str>) -> String {
+    format!("http://{}:{}", listen_host(listen, explicit), listen.port())
 }
 
 /// The `anthroxy claude` command line for the router reading `config_path`:
@@ -74,7 +80,7 @@ pub const AUTO_COMPACT_FLOOR: u64 = 100_000;
 
 /// `autoCompactWindow` by model id, then by its aliases, in configuration
 /// order, for each declared window of at least [`AUTO_COMPACT_FLOOR`].
-fn compact_windows(config: &Config) -> Vec<(String, u64)> {
+pub(crate) fn compact_windows(config: &Config) -> Vec<(String, u64)> {
     config
         .models
         .iter()
@@ -151,14 +157,7 @@ impl ClientEnv {
     pub fn intercept(config: &Config) -> Option<Self> {
         let intercept = config.intercept.as_ref()?;
         let vars = vec![
-            (
-                "HTTPS_PROXY",
-                format!(
-                    "http://{}:{}",
-                    listen_host(intercept.listen),
-                    intercept.listen.port()
-                ),
-            ),
+            ("HTTPS_PROXY", proxy_url(intercept.listen, None)),
             (
                 "NODE_EXTRA_CA_CERTS",
                 intercept

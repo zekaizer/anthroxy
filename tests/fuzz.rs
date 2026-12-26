@@ -158,6 +158,7 @@ fn the_request_decoder_survives_arbitrary_tools_and_tool_results() {
         let _ = anthropic::decode(bytes);
         let _ = anthropic::summarize(bytes);
         let _ = translate::request(bytes, "m", &Default::default(), &Default::default());
+        let _ = anthropic::rewrite(bytes, None, &[], &["t*".into(), "user".into()], &[], false);
         let _ = case;
     }
 }
@@ -173,8 +174,15 @@ fn decoders_survive_arbitrary_documents() {
             path: vec!["a".into(), "b".into(), "c".into()],
             value: serde_json::Value::Bool(true),
         }];
-        let _ = anthropic::rewrite(bytes, Some("m"), &["a".into(), "a.b".into()], &fields, true);
-        let _ = anthropic::rewrite(bytes, None, &[], &[], false);
+        let _ = anthropic::rewrite(
+            bytes,
+            Some("m"),
+            &["a".into(), "a.b".into()],
+            &["*".into()],
+            &fields,
+            true,
+        );
+        let _ = anthropic::rewrite(bytes, None, &[], &[], &[], false);
         let _ = anthropic::summarize(bytes);
         let _ = anthropic::params(bytes);
         let _ = anthropic::decode(bytes);
@@ -304,7 +312,7 @@ fn the_sse_parser_survives_arbitrary_bytes() {
     }
 }
 
-const TOML_LINES: [&str; 26] = [
+const TOML_LINES: [&str; 27] = [
     "[server]",
     "token = \"${T}\"",
     "token = \"\"",
@@ -330,6 +338,7 @@ const TOML_LINES: [&str; 26] = [
     "id = \"${M}\"",
     "backend = \"a\"",
     "aliases = [\"\", \"${A}\"]",
+    "drop_tools = [\"\", \"*\", \"a*b\"]",
     "[logging]",
 ];
 

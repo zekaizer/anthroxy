@@ -107,6 +107,30 @@ pub fn image_body(model: &str) -> Value {
     body
 }
 
+/// A [`messages_body`] that offers tools the ways Claude Code 2.1.358 does:
+/// two from the start, one held back until a system message adds it, and one
+/// that message defines.
+pub fn tools_body(model: &str) -> Value {
+    let schema = json!({"type": "object", "properties": {}});
+    let mut body = messages_body(model);
+    body["tools"] = json!([
+        {"name": "Read", "input_schema": schema},
+        {"name": "Workflow", "input_schema": schema},
+        {"name": "mcp__browser__click", "input_schema": schema, "defer_loading": true}
+    ]);
+    body["messages"] = json!([
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "system", "content": [
+            {"type": "text", "text": "# Environment"},
+            {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "mcp__browser__click"}},
+            {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": {
+                "name": "mcp__browser__open", "input_schema": schema
+            }}}
+        ]}
+    ]);
+    body
+}
+
 /// Sends `body` once as a Claude Code that knows a model's refusal of images
 /// and once as one that does not, and checks that each is refused in the words
 /// it acts on (ADR-0026). `case` names the backend's answer in a failure.

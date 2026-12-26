@@ -10,6 +10,7 @@ or debug a response by hand.
 | `HEAD /api/hello` | no | 200, empty. Claude Code's connection-warming probe at startup. |
 | `GET /`, `GET /ui/` | no | The web console page (no data; the page asks for the token). |
 | `/api/*`, except `HEAD /api/hello` | yes | The console's data and actions; see [The web console](console.md). |
+| `GET /api/intercept/desktop.ps1?host=H` | yes | The PowerShell script `anthroxy intercept desktop-script --host H` prints, as an attachment ([Intercepting](intercept.md#windows)). Without `host`, the address the listener binds. 404 without an intercepting listener. |
 | `GET /v1/models`, `GET /v1/models/{id}` | yes | The configured models, Anthropic list format. A model with a `context_window` in the configuration states it as `context_window` and `runtime.max_input_tokens`, the fields a live model's row carries its listed window in. |
 | `POST /v1/messages`, `POST /v1/messages/count_tokens` | yes | Routed by the body's `model`; path and query forwarded unchanged. On an `openai` backend, `/v1/messages` is translated and sent to `/v1/chat/completions`; `count_tokens` is 404. |
 
@@ -72,6 +73,12 @@ one on a path that starts with `/v1/messages/threads` too. The client gets HTTP
 carries `"details": {"error_code": "thread_unsupported_request"}`, the code the
 Anthropic API answers for a model that keeps no threads. A `passthrough`
 backend gets `thread` as sent.
+
+The 502 for a backend the router gave up connecting to (refused, timed out, a
+name that does not resolve, a failed TLS handshake) carries
+`x-should-retry: false`, so that Claude Code shows its message at once
+(ADR-0030). No other 502 of the router's own does, and neither does that of a
+`passthrough` backend.
 
 With `[intercept]`, a second listener accepts `CONNECT` and plain-HTTP
 requests in absolute form, which it forwards to their host unread (a head

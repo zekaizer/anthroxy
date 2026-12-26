@@ -17,6 +17,7 @@ use support::openai::{
 };
 use support::router::{
     TOKEN, assert_images_refused, assert_thread_refused, config_with_backend, messages_body,
+    tools_body,
 };
 use support::{MockUpstream, TestRouter};
 
@@ -1274,6 +1275,66 @@ async fn a_tool_offered_in_a_system_message_reaches_the_backend() {
         json!([{"role": "user", "content": "hi"}, {"role": "system", "content": "# Environment"}])
     );
     assert_eq!(sent["tools"][1]["function"]["name"], "mcp__docs__guide");
+}
+
+#[tokio::test]
+async fn an_openai_backend_is_not_sent_the_tools_its_model_drops() {
+    let upstream =
+        MockUpstream::start(|_| completion(json!({"role": "assistant", "content": "ok"}), "stop"))
+            .await;
+    let config = config_with_openai_backend(
+        &upstream.url(),
+        "drop_tools = [\"mcp__browser__*\", \"Workflow\"]",
+    );
+    let router = TestRouter::start(&config).await;
+    for (model, offered) in [
+        ("other", &["Read"][..]),
+        (
+            "qwen",
+            &[
+                "Read",
+                "Workflow",
+                "mcp__browser__click",
+                "mcp__browser__open",
+            ],
+        ),
+    ] {
+        let res = router
+            .post("/v1/messages", &tools_body(model))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "{model}");
+        let sent = upstream.last().json();
+        let names: Vec<&str> = sent["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, offered, "{model}");
+        assert_eq!(
+            sent["messages"],
+            json!([{"role": "user", "content": "hi"}, {"role": "system", "content": "# Environment"}]),
+            "{model}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_openai_backend_is_sent_neither_tools_nor_a_choice_when_every_tool_is_dropped() {
+    let upstream =
+        MockUpstream::start(|_| completion(json!({"role": "assistant", "content": "ok"}), "stop"))
+            .await;
+    let config = config_with_openai_backend(&upstream.url(), "drop_tools = [\"*\"]");
+    let router = TestRouter::start(&config).await;
+    let mut body = tools_body("other");
+    body["tool_choice"] = json!({"type": "any"});
+    let res = router.post("/v1/messages", &body).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let sent = upstream.last().json();
+    assert_eq!(sent.get("tools"), None);
+    assert_eq!(sent.get("tool_choice"), None);
 }
 
 #[tokio::test]
