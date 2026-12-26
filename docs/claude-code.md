@@ -250,6 +250,39 @@ three for an `openai` backend and passes them on to an `anthropic` one.
 Two model families are excluded whatever the setting: `claude-3-5-haiku` and
 `claude-3-haiku`.
 
+## Auto mode on a local model
+
+In auto mode Claude Code has the server check an action before it runs: the
+request carries a `safeguards` field and a `dangerous-tool-use-…` beta, and the
+verdict comes back as `safeguard_results`. Only Anthropic's service gives one.
+For a model on another backend there is none, and the router does not make one
+up. The client then checks the action itself, with a request to a model of its
+own choice, until 2027-02-16; after that date
+[it no longer does](https://code.claude.com/docs/en/auto-mode-classifier-billing).
+Measured on 2.1.358 with `-p`, the later date by moving the client's clock:
+
+| Session | An action that needs the check, until 2027-02-16 | After it |
+| --- | --- | --- |
+| `ANTHROPIC_BASE_URL` names the router | The client checks it | Every one is refused |
+| The same, with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` | Every one is refused | The same (not measured) |
+| Through the intercepting listener | The first is refused ("gave no verdict"), then the client checks the rest; a desktop session does the same | Every one is refused (from the documentation) |
+
+Where someone can answer, the documentation says, the client asks for approval
+instead of refusing.
+
+- **An allow rule needs no check.** A command that matches a `permissions.allow`
+  entry such as `Bash(cargo test:*)` runs in auto mode, after the date too. The
+  other way is a mode without the check, such as Accept edits.
+- **The client's own check goes to `claude-sonnet-5`**, or to the model
+  `CLAUDE_CODE_AUTO_MODE_MODEL` names. It holds the user's messages and the
+  command. Through the listener it goes to Anthropic under the user's login,
+  whatever model the session runs on. With `ANTHROPIC_BASE_URL` it comes to the
+  router; when that answers 404, the client asks the session's own model, with
+  a prompt of about 145 kB for each check.
+- **The router does not refuse the field.** Through the listener an HTTP 400
+  that names `safeguards` or its beta stops the checks for good: every action
+  that needs one is refused for the rest of the conversation.
+
 ## The billing line ahead of the system prompt
 
 Claude Code puts a block of its own first in `system`, meant for Anthropic and
@@ -288,4 +321,6 @@ through its Chat Completions API, 0.8 s once the line was the same.
 - `DISABLE_PROMPT_CACHING` for a backend that rejects `cache_control`,
   `DISABLE_INTERLEAVED_THINKING` for one that rejects that beta.
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` stops telemetry and other traffic
-  that is not the conversation, for a closed network.
+  that is not the conversation, for a closed network. With
+  `ANTHROPIC_BASE_URL` it also leaves auto mode without a check on a local model
+  ([above](#auto-mode-on-a-local-model)).
