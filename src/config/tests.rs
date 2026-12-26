@@ -1816,6 +1816,60 @@ fn a_model_may_declare_that_it_takes_no_images() {
 }
 
 #[test]
+fn a_model_may_name_tools_it_is_not_offered() {
+    let c = parse(&format!(
+        "{MINIMAL}drop_tools = [\"mcp__browser__*\", \"Workflow\", \"*\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(c.models[0].drop_tools, ["mcp__browser__*", "Workflow", "*"]);
+    assert_eq!(
+        view::masked(&c)["models"][0]["drop_tools"],
+        serde_json::json!(["mcp__browser__*", "Workflow", "*"])
+    );
+    let c = parse(MINIMAL).unwrap();
+    assert!(c.models[0].drop_tools.is_empty());
+    assert_eq!(
+        view::masked(&c)["models"][0]["drop_tools"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn a_drop_tools_entry_is_a_name_or_a_prefix_ending_in_a_star() {
+    assert_eq!(
+        problems(&format!(
+            "{MINIMAL}drop_tools = [\"Read\", \"\", \" \", \"mcp__*__click\", \"*Edit\", \"a**\"]\n"
+        )),
+        [
+            "models[0].drop_tools: an entry must not be empty",
+            "models[0].drop_tools: an entry must not be empty",
+            "models[0].drop_tools: `mcp__*__click`: `*` can only be the last character",
+            "models[0].drop_tools: `*Edit`: `*` can only be the last character",
+            "models[0].drop_tools: `a**`: `*` can only be the last character",
+        ]
+    );
+}
+
+#[test]
+fn drop_tools_cannot_be_declared_for_a_passthrough_backend() {
+    let text = MINIMAL
+        .replace(
+            "token = \"secret\"",
+            "token = \"secret\"\nlisten = \"127.0.0.1:8787\"\nv1_auth = \"none\"",
+        )
+        .replace(
+            "url = \"http://127.0.0.1:1234\"",
+            "url = \"http://127.0.0.1:1234\"\nkind = \"passthrough\"",
+        );
+    assert_eq!(
+        problems(&format!("{text}drop_tools = [\"Workflow\"]\n")),
+        [
+            "models[0].backend: `local` has kind = \"passthrough\"; its models come from the backend, not [[models]]"
+        ]
+    );
+}
+
+#[test]
 fn a_zero_context_window_is_refused_with_the_models_index() {
     let p = problems(&format!(
         "{MINIMAL}\n[[models]]\nid = \"other\"\nbackend = \"local\"\ncontext_window = 0\n"

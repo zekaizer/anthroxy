@@ -476,11 +476,11 @@ fn offered_tools(declared: &[Value], messages: &[Value]) -> Result<Vec<Tool>, De
 
 /// `tool_addition` or `tool_removal`, when `block` is one. A system message
 /// alone may carry them.
-fn tool_change(block: &Value) -> Option<&str> {
+pub(super) fn tool_change(block: &Value) -> Option<&str> {
     block_type(block).filter(|kind| matches!(*kind, "tool_addition" | "tool_removal"))
 }
 
-fn block_type(block: &Value) -> Option<&str> {
+pub(super) fn block_type(block: &Value) -> Option<&str> {
     block.get("type").and_then(Value::as_str)
 }
 

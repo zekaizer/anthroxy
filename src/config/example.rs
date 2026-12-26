@@ -189,6 +189,9 @@ credential = { kind = "none" }
 #                  Code is told a window from 100000 tokens up
 #   images         false for a model that takes no images (optional); Claude
 #                  Code is then told to leave them out
+#   drop_tools     tools the model is not offered (optional): names, or
+#                  prefixes ending in `*`; for a model that is slow to read
+#                  Claude Code's tool definitions, or has no room for them
 # ---------------------------------------------------------------------------
 
 [[models]]
@@ -199,6 +202,7 @@ display_name = "Local (LM Studio)"
 aliases = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
 # context_window = 262144
 # images = false
+# drop_tools = ["mcp__Claude_Browser__*", "Workflow"]
 
 # [[models]]
 # id = "qwen"
@@ -277,6 +281,13 @@ mod tests {
             window.is_some_and(|w| w >= 100_000),
             "Claude Code ignores a smaller window: {window:?}"
         );
+    }
+
+    #[test]
+    fn the_commented_drop_tools_is_valid_once_uncommented() {
+        let text = render("test-token").replace("# drop_tools = ", "drop_tools = ");
+        let config = Config::parse(&text, |_| None).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!config.models[0].drop_tools.is_empty());
     }
 
     #[test]

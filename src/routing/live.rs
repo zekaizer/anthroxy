@@ -95,6 +95,7 @@ impl LiveCatalog {
             dialect: Arc::clone(&self.backend.dialect),
             context_window: m.context_window,
             images: true,
+            drop_tools: Vec::new(),
         })
     }
 

@@ -7,6 +7,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 
+use super::drop_tools::drop_tools;
 use crate::body_field::{BodyField, remove, set_all};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,8 +83,8 @@ pub fn peek(body: &[u8]) -> Result<RequestPeek, PeekError> {
 }
 
 /// Returns `body` with `model` replaced when `model` is given, every path in
-/// `drop_fields` removed ([`remove`]) and then every one of `set_fields` set
-/// (ADR-0019).
+/// `drop_fields` removed ([`remove`]), the tools `dropped_tools` names left out
+/// ([`drop_tools`]) and then every one of `set_fields` set (ADR-0019).
 /// For an Anthropic backend (`for_anthropic`),
 /// unsigned `thinking` blocks are removed too (ADR-0010: the router's own
 /// thinking blocks, which an Anthropic backend rejects; an assistant message
@@ -100,6 +101,7 @@ pub fn rewrite(
     body: &[u8],
     model: Option<&str>,
     drop_fields: &[String],
+    dropped_tools: &[String],
     set_fields: &[BodyField],
     for_anthropic: bool,
 ) -> Result<Option<Vec<u8>>, PeekError> {
@@ -112,6 +114,7 @@ pub fn rewrite(
     let may_rename_ids = for_anthropic && text.contains(TOOL_USE);
     if model.is_none()
         && drop_fields.is_empty()
+        && dropped_tools.is_empty()
         && set_fields.is_empty()
         && !may_strip
         && !may_rename_ids
@@ -123,6 +126,9 @@ pub fn rewrite(
     let mut changed = false;
     for path in drop_fields {
         changed |= remove(&mut value, path);
+    }
+    if !dropped_tools.is_empty() {
+        changed |= drop_tools(&mut value, dropped_tools);
     }
     if let Some(model) = model {
         value.insert(

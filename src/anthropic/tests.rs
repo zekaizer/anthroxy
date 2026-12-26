@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// `rewrite` for a body already known to parse.
 fn unwrapped_rewrite(body: &[u8], model: Option<&str>, drop_fields: &[String]) -> Option<Vec<u8>> {
-    rewrite(body, model, drop_fields, &[], false).expect("a body peek accepted")
+    rewrite(body, model, drop_fields, &[], &[], false).expect("a body peek accepted")
 }
 
 #[test]
@@ -459,16 +459,23 @@ fn rewrite_sets_fields_after_dropping_and_keeps_order() {
         field("metadata.user_id", json!("gateway")),
         field("extraData.sessionId", json!("s-1")),
     ];
-    let out = rewrite(body, Some("up"), &["metadata".to_owned()], &fields, false)
-        .unwrap()
-        .expect("fields were set");
+    let out = rewrite(
+        body,
+        Some("up"),
+        &["metadata".to_owned()],
+        &[],
+        &fields,
+        false,
+    )
+    .unwrap()
+    .expect("fields were set");
     assert_eq!(
         std::str::from_utf8(&out).unwrap(),
         r#"{"model":"up","messages":[],"metadata":{"user_id":"gateway"},"extraData":{"sessionId":"s-1"}}"#,
         "what was dropped is gone before a field is set under it"
     );
 
-    let out = rewrite(body, None, &[], &fields[..1], false)
+    let out = rewrite(body, None, &[], &[], &fields[..1], false)
         .unwrap()
         .expect("a field was set");
     assert_eq!(
@@ -476,7 +483,7 @@ fn rewrite_sets_fields_after_dropping_and_keeps_order() {
         r#"{"model":"m","metadata":{"user_id":"gateway","keep":1},"messages":[]}"#
     );
     assert_eq!(
-        rewrite(body, None, &[], &[], false).unwrap(),
+        rewrite(body, None, &[], &[], &[], false).unwrap(),
         None,
         "nothing to set leaves the bytes alone"
     );
@@ -495,13 +502,13 @@ fn rewrite_reports_a_body_it_cannot_parse_as_a_bad_request() {
         peek(deep.as_bytes()).is_ok(),
         "the body reaches the rewrite"
     );
-    let err = rewrite(deep.as_bytes(), Some("m2"), &[], &[], false)
+    let err = rewrite(deep.as_bytes(), Some("m2"), &[], &[], &[], false)
         .err()
         .unwrap();
     assert!(matches!(err, PeekError::NotJson(_)), "{err}");
 
     assert!(
-        rewrite(deep.as_bytes(), None, &[], &[], false)
+        rewrite(deep.as_bytes(), None, &[], &[], &[], false)
             .unwrap()
             .is_none(),
         "nothing to rewrite: the body is forwarded unread"
@@ -552,9 +559,16 @@ fn error_type_from_status_follows_the_api_table() {
 // ---- unsigned thinking blocks (rewrite)
 
 fn run(body: Value) -> Option<Value> {
-    rewrite(&serde_json::to_vec(&body).unwrap(), None, &[], &[], true)
-        .expect("a JSON object")
-        .map(|b| serde_json::from_slice(&b).unwrap())
+    rewrite(
+        &serde_json::to_vec(&body).unwrap(),
+        None,
+        &[],
+        &[],
+        &[],
+        true,
+    )
+    .expect("a JSON object")
+    .map(|b| serde_json::from_slice(&b).unwrap())
 }
 
 #[test]
@@ -627,7 +641,7 @@ fn untouched_bodies_are_not_rewritten() {
         run(json!({"model": "m", "messages": [{"role": "user", "content": "the word thinking"}]})),
         None
     );
-    assert_eq!(rewrite(b"{}", None, &[], &[], true).unwrap(), None);
+    assert_eq!(rewrite(b"{}", None, &[], &[], &[], true).unwrap(), None);
 }
 
 // ---- tool call ids (rewrite, ADR-0013)
@@ -676,6 +690,7 @@ fn accepted_tool_call_ids_leave_the_body_alone() {
         rewrite(
             &serde_json::to_vec(&foreign).unwrap(),
             None,
+            &[],
             &[],
             &[],
             false

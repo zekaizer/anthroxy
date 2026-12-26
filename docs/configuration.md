@@ -71,6 +71,7 @@ display_name = "Qwen 3.5 32B"                # /model picker label (default: id)
 aliases = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
 context_window = 262144                      # tokens of context it accepts (optional)
 images = false                               # it takes no images (default: true)
+drop_tools = ["mcp__Claude_Browser__*", "Workflow"]   # tools it is not offered (optional)
 # mid_conversation_system = "merge"           # overrides the backend's (openai kind only)
 
 [[models]]
@@ -296,6 +297,26 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   model cannot read images, and sends images the user attached to a model
   selected later. An earlier version removes them from the conversation for
   good. ADR-0026 records what each version does.
+- `drop_tools` lists tools the model is not offered. An entry is a tool name, or
+  a prefix ending in `*`: `mcp__Claude_Browser__*` is every tool of that MCP
+  server, `mcp__*` every MCP tool, `*` every tool. Case counts, and a `*`
+  anywhere else is refused. Use it for a local model that is slow to read a long
+  prompt or has a small window: Claude Code sends its tool definitions with
+  every request, and they can be half of it. The definitions are taken out of
+  `/v1/messages` and `count_tokens` requests for that model only, wherever the
+  request offers the tool; the calls and results already in the conversation
+  stay, and so does a tool that `tool_choice` names. It is not a permission:
+  Claude Code still has the tool and runs it if the model calls it anyway. Do
+  not drop a tool that `ToolSearch` may load for a backend that resolves
+  `tool_reference` blocks itself, as the Anthropic API does; that API refuses a
+  reference to a tool the request does not define.
+
+  To see which tools a request carries, set `logging.body_dir` and open the
+  request in the console's Recordings tab: its Tools section lists them in one
+  group for the built-in ones and one per MCP server, each with its size. A
+  recording is the request as the backend received it, so a dropped tool is not
+  there. The detail of a request in the Requests tab counts the tools as Claude
+  Code sent them. ADR-0031 records the decision.
 
 ### Credentials
 

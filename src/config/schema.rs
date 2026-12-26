@@ -415,6 +415,10 @@ pub struct ModelConfig {
     /// `false` when the model takes no images; unset is `true`.
     #[serde(default)]
     pub images: Option<bool>,
+    /// Tools the model is not offered: each a name, or a prefix ending in `*`
+    /// (ADR-0031).
+    #[serde(default)]
+    pub drop_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

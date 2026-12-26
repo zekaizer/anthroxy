@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
 use support::router::{
     TOKEN, assert_images_refused, assert_thread_refused, config_with_backend, image_body,
-    messages_body, model_ids, thread_body,
+    messages_body, model_ids, thread_body, tools_body,
 };
 use support::{MockUpstream, TestRouter};
 
@@ -2290,6 +2290,57 @@ async fn a_header_command_is_not_told_the_userinfo_of_the_backend_url() {
         upstream.last().header("x-gw-url"),
         Some(format!("{}/v1/messages", upstream.url()).as_str())
     );
+}
+
+#[tokio::test]
+async fn an_anthropic_backend_is_not_sent_the_tools_its_model_drops() {
+    let upstream = MockUpstream::start(echo).await;
+    let config = config_with_backend(
+        &upstream.url(),
+        "drop_tools = [\"mcp__browser__*\", \"Workflow\"]",
+    );
+    let router = TestRouter::start(&config).await;
+    let mut expected = tools_body("smart");
+    expected["tools"].as_array_mut().unwrap().truncate(1);
+    expected["messages"][1]["content"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    for path in ["/v1/messages", "/v1/messages/count_tokens"] {
+        let res = router
+            .post(path, &tools_body("smart"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "{path}");
+        assert_eq!(upstream.last().json(), expected, "{path}");
+    }
+
+    let other = tools_body("fast");
+    let res = router.post("/v1/messages", &other).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        upstream.last().json()["tools"],
+        other["tools"],
+        "the key belongs to one model"
+    );
+}
+
+#[tokio::test]
+async fn a_request_without_the_dropped_tools_reaches_the_backend_as_sent() {
+    let upstream = MockUpstream::start(echo).await;
+    let config = config_with_backend(&upstream.url(), "drop_tools = [\"mcp__other__*\"]");
+    let router = TestRouter::start(&config).await;
+    // The space after `{` does not survive a rewrite.
+    let body = tools_body("smart").to_string().replacen('{', "{ ", 1);
+    let res = router
+        .post("/v1/messages", &Value::Null)
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(upstream.last().body, body);
 }
 
 #[tokio::test]

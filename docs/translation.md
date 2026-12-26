@@ -51,10 +51,10 @@ backend kind.
 
 ## Request
 
-1. `proxy.rs` peeks `model` and `stream`, routes, applies `drop_fields` to the
-   Anthropic body, and hands the body to `handlers/openai.rs` when the backend
-   is an `openai` one. `count_tokens` stops here with a 404: Chat Completions
-   has no such call.
+1. `proxy.rs` peeks `model` and `stream`, routes, applies the backend's
+   `drop_fields` and the model's `drop_tools` to the Anthropic body, and hands
+   the body to `handlers/openai.rs` when the backend is an `openai` one.
+   `count_tokens` stops here with a 404: Chat Completions has no such call.
 2. `anthropic::decode` turns the Messages request into `ir::Request`. This is
    where Anthropic-only things are settled: `system` (string or blocks) becomes
    one text, without the `x-anthropic-billing-header:` block Claude Code puts

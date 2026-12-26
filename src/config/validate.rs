@@ -268,6 +268,18 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 "models[{index}].context_window must be positive; leave it out when the window is not known"
             ));
         }
+        for pattern in &model.drop_tools {
+            if pattern.trim().is_empty() {
+                problems.push(format!(
+                    "models[{index}].drop_tools: an entry must not be empty"
+                ));
+            } else if pattern.strip_suffix('*').unwrap_or(pattern).contains('*') {
+                problems.push(format!(
+                    "models[{index}].drop_tools: `{}`: `*` can only be the last character",
+                    short(pattern)
+                ));
+            }
+        }
         if model.mid_conversation_system.is_some()
             && config
                 .backends

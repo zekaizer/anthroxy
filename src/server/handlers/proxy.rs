@@ -233,6 +233,7 @@ async fn handle(
             &body,
             rename,
             &backend.drop_fields,
+            &route.drop_tools,
             relayed_fields,
             anthropic_kind,
         )? {

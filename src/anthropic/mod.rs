@@ -3,6 +3,7 @@
 //! `anthropic` backends everything else is relayed as bytes.
 
 mod decode;
+mod drop_tools;
 mod error;
 mod fragments;
 mod images;

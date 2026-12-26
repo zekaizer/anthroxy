@@ -21,6 +21,8 @@ pub struct Route {
     pub context_window: Option<u64>,
     /// `false` only when `[[models]].images` says the model takes none.
     pub images: bool,
+    /// `[[models]].drop_tools`.
+    pub drop_tools: Vec<String>,
 }
 
 impl Route {
@@ -85,6 +87,7 @@ impl Registry {
                 )),
                 context_window: m.context_window,
                 images: m.images.unwrap_or(true),
+                drop_tools: m.drop_tools.clone(),
             })
             .collect();
         let mut by_name = HashMap::new();

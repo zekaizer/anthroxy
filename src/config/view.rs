@@ -66,6 +66,7 @@ pub fn masked(config: &Config) -> Value {
                 "emulate": model.emulate.as_ref().map(|key| emulate(key, &config.presets)),
                 "context_window": model.context_window,
                 "images": model.images,
+                "drop_tools": model.drop_tools,
             })
         })
         .collect();
