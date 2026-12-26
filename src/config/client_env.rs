@@ -80,7 +80,7 @@ pub const AUTO_COMPACT_FLOOR: u64 = 100_000;
 
 /// `autoCompactWindow` by model id, then by its aliases, in configuration
 /// order, for each declared window of at least [`AUTO_COMPACT_FLOOR`].
-fn compact_windows(config: &Config) -> Vec<(String, u64)> {
+pub(crate) fn compact_windows(config: &Config) -> Vec<(String, u64)> {
     config
         .models
         .iter()

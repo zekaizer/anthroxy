@@ -152,6 +152,7 @@ See [The web console](docs/console.md).
 | `claude [--host H \| --intercept] [CLAUDE ARGS…]` | Start Claude Code with the variables `env` prints, once the router (or the intercepting listener) answers; the rest of the line goes to `claude`. |
 | `service install [--print] \| reload \| uninstall \| status` | systemd user service on Linux and WSL2. |
 | `intercept init \| on \| off \| status` | The intercepting listener's CA and kill switch; `env --intercept` prints its variables. |
+| `intercept desktop-script [--host H]` | A PowerShell script that sets up the Claude desktop app on Windows, the host of a WSL2 router included, to use that listener; run with `-Undo` it takes that back. |
 
 Global options: `--config PATH`, `--log-level FILTER`, `--log-format text|json`.
 

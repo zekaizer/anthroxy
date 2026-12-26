@@ -1,11 +1,12 @@
 //! The intercepting listener (ADR-0023) as the console sees it: its
-//! configuration, what it saw, its switch, and its CA's certificate.
+//! configuration, what it saw, its switch, its CA's certificate, and the script
+//! that sets up the desktop app on Windows.
 
 use std::sync::Arc;
 
 use axum::Extension;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
@@ -17,6 +18,7 @@ use crate::anthropic::ErrorType;
 use crate::config::client_env::{self, ClientEnv};
 use crate::intercept::Runtime;
 use crate::intercept::ca::CERT_FILE;
+use crate::intercept::desktop;
 use crate::server::{AppState, RequestId, Snapshot};
 use crate::text::short;
 
@@ -140,6 +142,42 @@ pub async fn certificate(State(app): State<AppState>, request_id: RequestId) -> 
             &request_id,
         ),
     }
+}
+
+#[derive(Deserialize)]
+pub struct DesktopQuery {
+    host: Option<String>,
+}
+
+/// `GET /api/intercept/desktop.ps1?host=H`: what `anthroxy intercept
+/// desktop-script --host H` prints, for the listener that is running.
+pub async fn desktop_script(
+    State(app): State<AppState>,
+    Extension(snapshot): Extension<Arc<Snapshot>>,
+    request_id: RequestId,
+    Query(query): Query<DesktopQuery>,
+) -> Response {
+    let Some(runtime) = &app.intercept else {
+        return not_configured(&request_id);
+    };
+    let script = desktop::script(
+        &snapshot.config,
+        runtime.listen,
+        query.host.as_deref(),
+        runtime.authority.certificate(),
+    );
+    (
+        [
+            (CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
+            (
+                CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", desktop::FILE_NAME),
+            ),
+            (CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        script,
+    )
+        .into_response()
 }
 
 fn not_configured(request_id: &RequestId) -> Response {

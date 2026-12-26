@@ -872,6 +872,66 @@ async fn the_console_turns_interception_off_and_on_and_hands_out_the_ca() {
     assert_eq!(anonymous.status(), 401);
 }
 
+#[tokio::test]
+async fn the_console_hands_out_the_desktop_script_for_the_running_listener() {
+    let ca = tempfile::tempdir().unwrap();
+    let router = router_with(
+        "context_window = 262144\n",
+        "http://127.0.0.1:9",
+        "http://127.0.0.1:9",
+        ca.path(),
+    )
+    .await;
+    let listen = router.intercept.unwrap();
+
+    let res = console(&router, "/api/intercept/desktop.ps1").await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers()["content-disposition"],
+        "attachment; filename=\"anthroxy-desktop.ps1\""
+    );
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let script = res.text().await.unwrap();
+    assert!(
+        script.contains(&format!("$ProxyUrl = 'http://{listen}'\n")),
+        "{script}"
+    );
+    assert!(
+        script.contains("@{ Model = 'smart'; Window = 262144 }"),
+        "{script}"
+    );
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    let hex = |der: &[u8]| der.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let pem = std::fs::read(ca.path().join(anthroxy::intercept::ca::CERT_FILE)).unwrap();
+    let der = tokio_rustls::rustls::pki_types::CertificateDer::from_pem_slice(&pem).unwrap();
+    assert!(script.contains(&hex(&der)), "{script}");
+    let pem = std::fs::read(ca.path().join(anthroxy::intercept::ca::KEY_FILE)).unwrap();
+    let key = tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from_pem_slice(&pem).unwrap();
+    assert!(!script.contains(&hex(key.secret_pkcs8_der())), "{script}");
+    assert!(!script.contains("PRIVATE KEY"), "{script}");
+
+    let elsewhere = console(&router, "/api/intercept/desktop.ps1?host=192.168.1.21")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        elsewhere.contains(&format!(
+            "$ProxyUrl = 'http://192.168.1.21:{}'\n",
+            listen.port()
+        )),
+        "{elsewhere}"
+    );
+
+    let anonymous = router
+        .http
+        .get(router.url("/api/intercept/desktop.ps1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+}
+
 /// `method path` on the console with the router token and `body`.
 async fn console_send(
     router: &TestRouter,
@@ -904,6 +964,7 @@ async fn console_actions_without_a_listener_are_404s() {
         ),
         (reqwest::Method::DELETE, "/api/intercept/refused", None),
         (reqwest::Method::GET, "/api/intercept/ca.pem", None),
+        (reqwest::Method::GET, "/api/intercept/desktop.ps1", None),
     ] {
         let res = console_send(&router, method, path, body).await;
         assert_eq!(res.status(), 404, "{path}");

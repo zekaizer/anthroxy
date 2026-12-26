@@ -26,8 +26,8 @@ use crate::server::RequestId;
 pub use assets::{index, recordings_script, root, script, style};
 pub use env::env;
 pub use intercept::{
-    certificate as intercept_certificate, clear_refused as intercept_clear_refused, intercept,
-    switch as intercept_switch,
+    certificate as intercept_certificate, clear_refused as intercept_clear_refused,
+    desktop_script as intercept_desktop_script, intercept, switch as intercept_switch,
 };
 pub use probe::probe;
 pub use recordings::{

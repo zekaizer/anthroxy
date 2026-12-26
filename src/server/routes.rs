@@ -33,6 +33,10 @@ pub fn build(state: AppState) -> Router {
         )
         .route("/api/intercept/ca.pem", get(console::intercept_certificate))
         .route(
+            "/api/intercept/desktop.ps1",
+            get(console::intercept_desktop_script),
+        )
+        .route(
             "/api/recordings",
             get(console::recordings).delete(console::remove_recordings),
         )

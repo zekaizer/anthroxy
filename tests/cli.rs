@@ -779,6 +779,35 @@ fn intercept_off_and_on_flip_the_switch_status_reports() {
 }
 
 #[test]
+fn intercept_desktop_script_prints_the_script_once_there_is_a_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = intercept_config(dir.path());
+    let script = |args: &[&str]| {
+        bin()
+            .args(["--config", path.to_str().unwrap(), "intercept"])
+            .args(args)
+            .assert()
+    };
+    script(&["desktop-script"])
+        .failure()
+        .stderr(predicate::str::contains("anthroxy intercept init"));
+    script(&["init"]).success().stdout(predicate::str::contains(
+        "anthroxy intercept desktop-script",
+    ));
+    script(&["desktop-script"])
+        .success()
+        .stdout(predicate::str::contains(
+            "$ProxyUrl = 'http://127.0.0.1:18788'\n",
+        ))
+        .stdout(predicate::str::contains("PRIVATE KEY").not());
+    script(&["desktop-script", "--host", "192.168.1.21"])
+        .success()
+        .stdout(predicate::str::contains(
+            "$ProxyUrl = 'http://192.168.1.21:18788'\n",
+        ));
+}
+
+#[test]
 fn check_reports_a_missing_intercept_ca() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _) = intercept_config(dir.path());

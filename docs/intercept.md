@@ -45,7 +45,8 @@ refused the conversation. Only the ids it names are affected.
 
 The router reads `ca.key` at start and fails to start without it. It installs
 nothing in any trust store: Claude Code trusts the CA through
-`NODE_EXTRA_CA_CERTS` alone. The CA's name constraints permit
+`NODE_EXTRA_CA_CERTS` alone, and only the desktop app needs it
+[in the machine's store](#the-desktop-app). The CA's name constraints permit
 `api.anthropic.com` and `claude.ai` only, so it cannot vouch for another host
 even where it is trusted.
 
@@ -101,32 +102,105 @@ even where it is trusted.
 - In Claude Code's own picker: the rows from the bootstrap answer, from the
   session after the one that fetched it (the list is cached).
 - In the desktop app's picker: rows appear only when the desktop app's own
-  traffic goes through the listener and its machine trusts `ca.pem`. Measured
-  on Windows 11: the app follows the system proxy setting, and trusts the
-  Local Machine Root store. A desktop app on another machine reaches the
-  listener directly when `listen` is an address on their shared LAN, with
-  the system proxy at `https=<that address>:8788`; it has no
-  authentication, so anyone on that LAN can use it too unless `allow` names
-  the peers served, for example `allow = ["192.168.1.0/24"]`. A loopback listener
-  is reached through a tunnel instead, for example
-  `ssh -N -L 8788:127.0.0.1:8788 dev` with the system proxy at
-  `https=127.0.0.1:8788`. Name the scheme, so that the plain HTTP of every
-  program on the machine stays off the router; measured with the scheme left
-  out, before plain HTTP was forwarded, Windows' revocation checks failed
-  across the machine. Every program that follows the system proxy then
-  sends its HTTPS through the router as well, tunnelled untouched except for
-  the two hosts. A selected row is remembered; with the rows gone the picker
-  falls back to an Anthropic model.
-- In a desktop session on the desktop's own machine: the app starts Claude
-  Code with `HTTPS_PROXY` and `HTTP_PROXY` both set to the system proxy's
-  address and `NODE_USE_SYSTEM_CA=1`, so such a session goes through the
-  listener with no settings of its own. Commands it runs inherit
-  `HTTP_PROXY` too; their plain HTTP is forwarded as above. Model windows are
-  not part of that: put the `modelSettings` object alone into
-  `~/.claude/settings.json` on the desktop's machine (measured on Windows with
-  desktop app 20.3155.1: `/context` then showed a local model against its
-  declared window). An SSH session gets neither variable; the remote machine's
-  settings decide.
+  traffic goes through the listener and its machine trusts `ca.pem`, which the
+  next section sets up. A selected row is remembered; with the rows gone the
+  picker falls back to an Anthropic model.
+
+## The desktop app
+
+The app needs three things on the machine it runs on: `egressProxyUrl`, its own
+proxy setting, at the listener; `ca.pem` in the machine's trust store; and the
+models' windows in `~/.claude/settings.json` there. The app starts the Claude
+Code sessions on that machine with `HTTPS_PROXY` and `HTTP_PROXY` both set to
+its proxy and `NODE_USE_SYSTEM_CA=1`, so they go through the listener too.
+Commands such a session runs inherit `HTTP_PROXY`; their plain HTTP is forwarded
+as above. A session over SSH or inside WSL gets neither the proxy nor the CA: a
+model of the router is then one it cannot use. There, the settings from
+`anthroxy env --intercept --format json` belong in `~/.claude/settings.json`.
+
+### Windows
+
+One script does all three, for the Windows host of a router in WSL2 as for any
+other machine that reaches the listener. Windows reaches a listener on
+`127.0.0.1` inside WSL2 at the same address, so `listen` can stay as it is.
+Download it from the console's Intercept tab, or print it:
+
+```sh
+anthroxy intercept desktop-script > /mnt/c/Users/<you>/Downloads/anthroxy-desktop.ps1
+```
+
+Then, in a PowerShell window of the app's user, not one opened as administrator:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\anthroxy-desktop.ps1"
+powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\anthroxy-desktop.ps1" -Undo
+```
+
+Quit the app from its tray icon and open it again after either: it reads the
+setting once, at start. The script holds the listener's address, the CA
+certificate (never its key) and the model windows as they were when it was
+rendered. After a change to `[[models]]`, run a new one.
+
+| It sets | Where | `-Undo` |
+| --- | --- | --- |
+| The CA | `LocalMachine\Root` | removes that certificate |
+| `egressProxyUrl`, and `disableWslSessions` = `false` | `HKLM\SOFTWARE\Policies\Claude` | removes both if the proxy is still this listener |
+| `modelSettings.<model>.autoCompactWindow` | `%USERPROFILE%\.claude\settings.json` | removes the entries that still hold the router's value |
+
+- It changes nothing and says why when that policy key holds anything else,
+  which is an administrator's, or when nothing accepts a connection at the proxy
+  address, because the app does not fall back to a direct connection (measured
+  on Windows 11 with desktop app 20.3155.1). The same goes for a router that
+  stops later: start it, or run `-Undo`.
+- Windows asks for administrator rights once, for the first two rows, which
+  apply to every account of the machine. The administrator may be another
+  account than the app's user.
+- In `settings.json` every other value stays. The previous file is kept beside
+  it as `settings.json.anthroxy-<time>.bak`. A file that is not JSON, or has
+  comments, is left alone with a message.
+- Running it again is safe: what is in place is not touched.
+
+`desktop-script --host H` names the listener for a desktop app on another
+machine, as `env --host` does for the main listener. The listener must then be
+on an address that machine reaches; it has no authentication, so name the peers
+it serves, for example `allow = ["192.168.1.0/24"]`. A listener on loopback is
+reached through a tunnel instead, for example
+`ssh -N -L 8788:127.0.0.1:8788 dev`, with the script as it is.
+
+The policy is the machine's, not the user's, because of Code sessions inside
+WSL. Any policy makes the app take the machine for a managed one and refuse
+them, and it takes `disableWslSessions` = `false` from `HKLM` only. A value
+there makes it ignore the whole `HKCU` key, so the proxy has to stand beside it.
+Both were seen with the same app: refused with `egressProxyUrl` in `HKCU` alone,
+allowed, with network for its shell commands, with the two values in `HKLM`.
+What else a policy changes is in
+[Deploy with MDM](https://claude.com/docs/third-party/claude-desktop/mdm).
+
+Without `egressProxyUrl` the app follows the system proxy, which would be
+`https=<host>:8788`. Every program that follows it then sends its HTTPS through
+the router as well, tunnelled untouched except for the two hosts. Without the
+scheme their plain HTTP goes there too.
+
+### macOS
+
+From Anthropic's documentation, not tried:
+
+- `egressProxyUrl` is the same key in a configuration profile, in a payload for
+  `com.anthropic.claudefordesktop`
+  ([Network proxy](https://claude.com/docs/third-party/claude-desktop/network-proxy),
+  [Deploy with MDM](https://claude.com/docs/third-party/claude-desktop/mdm)):
+
+  ```xml
+  <key>egressProxyUrl</key>
+  <string>http://127.0.0.1:8788</string>
+  ```
+
+- `ca.pem` has to be trusted in the System keychain.
+- Quit the app and open it again.
+
+The model windows go into `~/.claude/settings.json` on the Mac: the
+`modelSettings` object that `anthroxy env --intercept --format json` prints,
+alone.
 
 ## The kill switch
 

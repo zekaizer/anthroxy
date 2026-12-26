@@ -2,7 +2,7 @@ use clap::{Args, Subcommand};
 
 use super::{Cli, Style, display_path};
 use crate::config::InterceptConfig;
-use crate::intercept::{ca, switch};
+use crate::intercept::{ca, desktop, switch};
 
 #[derive(Debug, Clone, Args)]
 pub struct InterceptArgs {
@@ -20,6 +20,14 @@ pub enum Action {
     Off,
     /// Show the listener, the CA and the switch
     Status,
+    /// Print the PowerShell script that sets up the Claude desktop app on
+    /// Windows, and takes that back with -Undo
+    DesktopScript {
+        /// Host name or address the Windows machine reaches the listener at
+        /// [default: derived from intercept.listen; "localhost" when it binds every interface]
+        #[arg(long, value_name = "HOST")]
+        host: Option<String>,
+    },
 }
 
 pub fn run(cli: &Cli, args: &InterceptArgs, style: &Style) -> anyhow::Result<()> {
@@ -31,7 +39,7 @@ pub fn run(cli: &Cli, args: &InterceptArgs, style: &Style) -> anyhow::Result<()>
         );
     };
     let dir = &intercept.ca_dir;
-    match args.action {
+    match &args.action {
         Action::Init => {
             let cert = ca::init(dir)?;
             println!(
@@ -44,7 +52,8 @@ pub fn run(cli: &Cli, args: &InterceptArgs, style: &Style) -> anyhow::Result<()>
                 "Clients trust it through NODE_EXTRA_CA_CERTS={}",
                 cert.display()
             );
-            println!("  anthroxy env --intercept    the settings for Claude Code");
+            println!("  anthroxy env --intercept             the settings for Claude Code");
+            println!("  anthroxy intercept desktop-script    the desktop app on Windows");
             println!("The key never leaves {}.", display_path(dir));
         }
         Action::On | Action::Off => {
@@ -53,6 +62,18 @@ pub fn run(cli: &Cli, args: &InterceptArgs, style: &Style) -> anyhow::Result<()>
             println!("{} interception {}", style.ok_mark(), state(on));
         }
         Action::Status => status(intercept, style),
+        Action::DesktopScript { host } => {
+            let authority = ca::Authority::load(dir)?;
+            print!(
+                "{}",
+                desktop::script(
+                    &config,
+                    intercept.listen,
+                    host.as_deref(),
+                    authority.certificate()
+                )
+            );
+        }
     }
     Ok(())
 }

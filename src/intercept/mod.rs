@@ -3,6 +3,7 @@
 
 pub mod augment;
 pub mod ca;
+pub mod desktop;
 pub mod forward;
 pub mod listener;
 pub mod monitor;
