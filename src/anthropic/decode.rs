@@ -11,6 +11,11 @@ use serde_json::Value;
 use crate::ir::{Image, Part, Request, RequestMessage, Role, TEXT_SEPARATOR, Tool, ToolChoice};
 use crate::text::short;
 
+/// Starts the `system` block Claude Code addresses to Anthropic's billing. Its
+/// `cch` differs per request, so a server that caches prompt prefixes would
+/// read the whole prompt again each turn.
+const BILLING_LINE: &str = "x-anthropic-billing-header:";
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum DecodeError {
     #[error("request body is not a JSON object")]
@@ -64,6 +69,7 @@ pub fn decode(body: &[u8]) -> Result<Request, DecodeError> {
             optional_array(root, "system")?
                 .iter()
                 .map(|block| field_str(block, "text"))
+                .filter(|text| !matches!(text, Ok(text) if text.starts_with(BILLING_LINE)))
                 .collect::<Result<Vec<_>, _>>()?
                 .join(TEXT_SEPARATOR),
         ),
@@ -565,6 +571,33 @@ mod tests {
             {"type": "text", "text": "b"}
         ]);
         assert_eq!(decode_json(v).unwrap().system.as_deref(), Some("a\n\nb"));
+    }
+
+    #[test]
+    fn the_billing_line_does_not_reach_the_system_text() {
+        let line = |cch: &str| {
+            json!({"type": "text", "text": format!(
+                "x-anthropic-billing-header: cc_version=2.1.358.38f; cc_entrypoint=cli; cch={cch};"
+            )})
+        };
+        let system = |blocks: Value| {
+            let mut v = base();
+            v["system"] = blocks;
+            decode_json(v).unwrap().system
+        };
+        let kept = json!({"type": "text", "text": "You are Claude Code."});
+        for cch in ["287dc", "9f01a"] {
+            assert_eq!(
+                system(json!([line(cch), kept])).as_deref(),
+                Some("You are Claude Code.")
+            );
+        }
+        assert_eq!(system(json!([line("287dc")])), None);
+        let quoted = "The x-anthropic-billing-header: line comes first.";
+        assert_eq!(
+            system(json!([{"type": "text", "text": quoted}])).as_deref(),
+            Some(quoted)
+        );
     }
 
     #[test]
