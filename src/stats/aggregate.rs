@@ -384,9 +384,9 @@ impl Group {
         (row.ttfb_p50_ms, row.ttfb_p95_ms) = percentiles(&mut self.ttfb);
         (row.duration_p50_ms, row.duration_p95_ms) = percentiles(&mut self.duration);
         row.cache_hit_rate = (self.cache_prompt > 0)
-            .then(|| row.cache_read_tokens as f64 / self.cache_prompt as f64);
+            .then_some(row.cache_read_tokens as f64 / self.cache_prompt as f64);
         row.output_tokens_per_second = (self.generating_ms > 0)
-            .then(|| self.generated as f64 * 1000.0 / self.generating_ms as f64);
+            .then_some(self.generated as f64 * 1000.0 / self.generating_ms as f64);
         row
     }
 }
