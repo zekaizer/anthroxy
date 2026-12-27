@@ -852,10 +852,10 @@ function polled(target, load, before = target) {
         notice = h("div", { class: "banner warn", role: "status" });
         const place = readingPlace();
         before.parentNode.insertBefore(notice, before);
-        holdPlace(place);
       }
       replace(notice, "Showing the last reading from ", rel(new Date(fresh).toISOString()),
         `. The refresh failed: ${error.message}`);
+      holdPlace(place);
     } finally {
       if (at === generation) target.removeAttribute("aria-busy");
     }
@@ -1963,7 +1963,7 @@ function prettyJson(text) {
 
 function stats(view) {
   const ranges = h("span", { class: "segmented", role: "group", "aria-label": "Range" });
-  const body = h("div");
+  const body = h("div", { "data-key": "statistics" });
   const drawRanges = () => replace(ranges, [["1d", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All kept"]].map(([id, label]) =>
     h("button", {
       type: "button",
