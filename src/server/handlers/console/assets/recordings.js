@@ -214,10 +214,14 @@ function recordings(view, opened) {
   /// session, so the run carries over from the group before.
   const rowsFor = (list, view) => {
     let previous = null;
+    let day = null;
     return list.flatMap((group) => {
       const drawn = groupRows(group, previous, view);
       previous = group[0].session;
-      return drawn;
+      const at = dayLabel(group[0].at);
+      if (at === day) return drawn;
+      day = at;
+      return [h("tr", { class: "daybar" }, h("td", { colspan: 7 }, at)), ...drawn];
     });
   };
 
@@ -243,7 +247,7 @@ function recordings(view, opened) {
   /// what unfolds them.
   const row = (e, previous, view, attempts = 1, toggle = null) => {
     const turn = view.get(e.name);
-    const remove = h("button", { type: "button", class: "small danger" }, "Delete");
+    const remove = h("button", { type: "button", class: "small quiet danger" }, "Delete");
     remove.addEventListener("click", async (event) => {
       event.stopPropagation();
       const called = `"${entryName(e)}", ${fmt.time(e.at)}`;
@@ -265,12 +269,11 @@ function recordings(view, opened) {
       class: `clickable ${e.name === last ? "selected" : ""}`,
       "data-key": e.name,
       "aria-current": e.name === last ? "true" : null,
-      "aria-label": e.session
-        ? `Recording ${e.request_id}, session ${sessionNumber(e.session)}`
-        : `Recording ${e.request_id}`,
+      "aria-label": [recordedLabel(e)[0], e.status, e.model, entryName(e), e.session ? `session ${sessionNumber(e.session)}` : null]
+        .filter(Boolean).join(", "),
     }, () => go("recordings", e.name),
       h("td", railCell(e.session, previous),
-        fmt.time(e.at),
+        fmt.clock(e.at),
         h("div", { class: "sub" },
           e.session ? sessionMark(e.session, (session) => narrowTo(session, e.name)) : null,
           // Where the request sits in its turn, which the absolute time of a
@@ -563,7 +566,7 @@ function entryPrompt(e, repeatsPrompt) {
       repeatsPrompt && e.prompt ? h("div", { class: "sub one-line", title: e.prompt }, e.prompt) : null];
   }
   if (e.prompt) return h("div", { class: "clamp" }, e.prompt);
-  return h("span", { class: "muted" }, e.messages === null ? "–" : "no prompt of its own");
+  return h("span", { class: "muted" }, e.messages === null ? e.request_id : "no prompt of its own");
 }
 
 /// What to call a recording in one line away from the list: what it sends,
@@ -603,15 +606,14 @@ function turnsOf(entries) {
   return turns;
 }
 
-/// Message count and request id under an entry's prompt, with the `toggle` of
-/// its attempts. The session is not among them: the row's
+/// Message count and what sets a request apart under an entry's prompt, with
+/// the `toggle` of its attempts. The session is not among them: the row's
 /// rail carries it.
 function entryFacts(e, toggle) {
   const facts = [];
-  if (e.messages !== null) facts.push(`${e.messages} message(s)`);
-  if (e.stream !== null) facts.push(e.stream ? "stream" : WHOLE);
+  if (e.messages !== null) facts.push(`${fmt.int(e.messages)} message${e.messages === 1 ? "" : "s"}`);
+  if (e.stream === false) facts.push(WHOLE);
   if (e.path && !/^\/v1\/(messages|chat\/completions)(\?|$)/.test(e.path)) facts.push(h("span", { class: "mono" }, e.path));
-  facts.push(h("span", { class: "mono" }, e.request_id));
   if (toggle) facts.push(toggle);
   return facts.flatMap((fact, i) => (i ? [" · ", fact] : [fact]));
 }

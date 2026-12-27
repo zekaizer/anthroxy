@@ -138,6 +138,7 @@ button.small { height: var(--control-h-sm); padding: 0 var(--space-2); font-size
 /* Sits inside a run of text, so it flows with it rather than boxing itself. */
 button.link { display: inline; border: none; background: none; padding: 0; height: auto; color: var(--accent); }
 button.quiet { border-color: transparent; background: none; color: var(--muted); }
+button.quiet.danger:hover:not(:disabled) { color: var(--err); border-color: var(--err-line); }
 
 input[type="text"], input[type="password"], select {
   border: 1px solid var(--line);
@@ -600,7 +601,15 @@ details > summary { cursor: pointer; color: var(--muted); }
 .section-nav .bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .section-nav .bar span { display: block; height: 100%; background: var(--accent); }
 .section-body { min-width: 0; }
-td.prompt-cell { min-width: 16rem; }
+/* What a row sends takes the width the other columns leave, and does not
+   widen the table. */
+td.prompt-cell { width: 100%; min-width: 18rem; max-width: 0; }
+td.prompt-cell .sub.one-line { max-width: none; }
+/* A row's own Delete keeps its place and shows for the row pointed at or
+   focused; without a pointer that hovers it always shows. */
+@media (hover: hover) {
+  tr.clickable:not(:hover, :focus-within) button.quiet.danger { opacity: 0; }
+}
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .prompt { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 var(--radius-md) var(--radius-md) 0; padding: var(--space-2) var(--space-3); }
 .section-body > .note:first-child { margin-top: 0; }
