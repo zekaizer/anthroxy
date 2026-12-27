@@ -314,7 +314,9 @@ function tickOne(el) {
 }
 
 function tick() {
-  document.querySelectorAll(".tick").forEach(tickOne);
+  // An age tells of the last reading. While none is made, only the header's own
+  // goes on.
+  document.querySelectorAll(selecting() ? ".top-meta .tick" : ".tick").forEach(tickOne);
 }
 
 function table(headers, rows, options = {}) {
@@ -820,8 +822,7 @@ function polled(target, load, before = target) {
 /// Runs `task` every `ms` while the page is shown. A tick waits while the
 /// reader has text selected in the view: a redraw would take the selection
 /// away, and the first tick after it is released catches up. `hold: false`
-/// is for the header and the ticking ages, which go on saying how old the
-/// reading is meanwhile.
+/// is for the header and for the ages, which hold by themselves.
 function every(ms, task, { hold = true } = {}) {
   const id = setInterval(() => {
     if (!document.hidden && !(hold && selecting())) task();
@@ -832,7 +833,9 @@ function every(ms, task, { hold = true } = {}) {
 function selecting() {
   const selection = document.getSelection();
   const view = document.getElementById("view");
-  return Boolean(view && selection && !selection.isCollapsed && selection.rangeCount
+  // A double click beside a text selects a line break alone, which shows
+  // nowhere.
+  return Boolean(view && selection && selection.rangeCount && selection.toString().trim()
     && view.contains(selection.getRangeAt(0).commonAncestorContainer));
 }
 
