@@ -87,6 +87,25 @@ const utf8 = new TextEncoder();
 
 // ---------------------------------------------------------------- list
 
+/// Where the list's filter and length are kept for a reload of the page.
+const LIST_KEY = "anthroxy.recordings";
+
+function keptList() {
+  try {
+    return JSON.parse(sessionStorage.getItem(LIST_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function keepList(kept) {
+  try {
+    sessionStorage.setItem(LIST_KEY, JSON.stringify(kept));
+  } catch {
+    // Storage can be off; the list then starts over on a reload.
+  }
+}
+
 /// The session drawn as `s3`, for the text "s3"; null for any other text.
 function sessionCalled(text) {
   const called = /^s(\d+)$/.exec(text);
@@ -107,61 +126,41 @@ function recordingMatches(needle, fields, status, session) {
 }
 
 /// Returns the function that opens entry `name`, or closes the open one for
-/// null, without redrawing the list.
+/// null.
 function recordings(view, opened) {
-  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, session, model, backend, id, status, outcome", value: state.recordingsFilter });
+  const stored = keptList();
+  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, session, model, backend, id, status, outcome", value: state.recordingsFilter || stored.filter || "" });
+  state.recordingsFilter = filter.value;
   const list = h("div");
   const inspector = h("div", { class: "inspector" });
   const refresh = h("button", { type: "button" }, "Refresh");
-  const removeAll = h("button", { type: "button", class: "danger" }, "Delete all");
+  const removeAll = h("button", { type: "button", class: "danger", disabled: true }, "Delete all");
   let data = null;
-  let limit = LIST_PAGE;
+  /// Groups of attempts drawn at most.
+  let limit = stored.limit ?? LIST_PAGE;
   const rows = new Map();
-  /// Reveals the entry of a name that a group holds folded.
-  const reveals = new Map();
+  /// Members of the groups whose earlier attempts are drawn.
+  const unfolded = new Set();
+  /// The first row of every group drawn, in order.
+  let leads = [];
+  /// The entry last opened, marked in the list, and how far down the window
+  /// its row was when it was opened; null when it was not opened from there.
+  let last = opened;
+  let place = null;
 
   const shown = () => {
-    const needle = filter.value.trim().toLowerCase();
+    const needle = state.recordingsFilter.trim().toLowerCase();
     return data.entries.filter((e) => recordingMatches(needle, [e.name, e.prompt, e.step, e.session, e.model, e.upstream_model, e.backend, e.path,
       e.stream === false ? WHOLE : null, recordedLabel(e)[0], upstreamReason(e) && e.outcome], e.status, e.session));
   };
-  /// One row per attempt. A request Claude Code sent again unchanged — after
-  /// a stream it could not read, as a rule — follows the one it repeats, so
-  /// the newest stands for the group and the rest fold under it.
-  const groupRows = (group, previous, view) => {
-    const [newest, ...repeats] = group;
-    const lead = row(newest, previous, view);
-    if (!repeats.length) return [lead];
-    const folded = repeats.map((e) => {
-      const tr = row(e, newest.session, view);
-      tr.classList.add("attempt");
-      tr.hidden = true;
-      return tr;
-    });
-    const toggle = h("button", { type: "button", class: "link small" });
-    const draw = () => replace(toggle, folded[0].hidden ? `${group.length} attempts` : "hide attempts");
-    const show = (open) => {
-      folded.forEach((tr) => { tr.hidden = !open; });
-      draw();
-    };
-    toggle.addEventListener("click", (event) => {
-      event.stopPropagation();
-      show(folded[0].hidden);
-    });
-    draw();
-    // The facts line, not the prompt above it: that one is clipped to a line,
-    // which would hide the toggle for an entry that shows a step.
-    lead.querySelector("td.prompt-cell .sub.entry-facts").append(" · ", toggle);
-    for (const e of repeats) reveals.set(e.name, () => show(true));
-    return [lead, ...folded];
-  };
 
-  /// Requests one session sent again byte for byte within
-  /// [`RETRY_WINDOW_MS`], newest first, as groups of attempts. Another
-  /// session's requests in between do not break a group, since sessions
-  /// sharing the router interleave.
-  const groups = (entries) => {
-    const key = (e) => JSON.stringify([e.session, e.model, e.path, e.request_sha256]);
+  /// Entries newest first as groups of attempts: a request Claude Code sent
+  /// again byte for byte within [`RETRY_WINDOW_MS`] follows the one it
+  /// repeats, so the newest stands for the group. Another session's requests
+  /// in between do not break a group, since sessions sharing the router
+  /// interleave. An entry in `standing` starts a group of its own: its row is
+  /// on screen and does not go to fold under a newer one.
+  const groups = (entries, standing) => {
     const open = new Map();
     const out = [];
     for (const e of entries) {
@@ -171,9 +170,9 @@ function recordings(view, opened) {
         out.push([e]);
         continue;
       }
-      const id = key(e);
+      const id = JSON.stringify([e.session, e.model, e.path, e.request_sha256]);
       const group = open.get(id);
-      if (group && Math.abs(new Date(group[group.length - 1].at) - new Date(e.at)) <= RETRY_WINDOW_MS) {
+      if (group && !standing.has(e.name) && Math.abs(new Date(group[group.length - 1].at) - new Date(e.at)) <= RETRY_WINDOW_MS) {
         group.push(e);
         continue;
       }
@@ -184,23 +183,73 @@ function recordings(view, opened) {
     return out;
   };
 
+  /// The newest attempt of a group, then the ones it repeats while unfolded.
+  const groupRows = (group, previous, view) => {
+    const [newest, ...repeats] = group;
+    if (!repeats.length) return [row(newest, previous, view)];
+    const open = unfolded.has(newest.name);
+    const toggle = h("button", {
+      type: "button",
+      class: "link small",
+      "aria-expanded": open ? "true" : "false",
+      onclick: (event) => {
+        event.stopPropagation();
+        for (const e of group) {
+          if (open) unfolded.delete(e.name);
+          else unfolded.add(e.name);
+        }
+        draw(true);
+      },
+    }, open ? "hide attempts" : `${group.length} attempts`);
+    return [row(newest, previous, view, group.length, toggle),
+      ...(open ? repeats : []).map((e) => {
+        const tr = row(e, newest.session, view);
+        tr.classList.add("attempt");
+        return tr;
+      })];
+  };
+
   /// Groups drawn in order, each told the session of the row above it, so a
   /// run of rows in one session draws as one rail. Every group holds one
   /// session, so the run carries over from the group before.
-  const rowsFor = (list, previous, view) => list.flatMap((group) => {
-    const drawn = groupRows(group, previous, view);
-    previous = group[0].session;
-    return drawn;
-  });
+  const rowsFor = (list, view) => {
+    let previous = null;
+    return list.flatMap((group) => {
+      const drawn = groupRows(group, previous, view);
+      previous = group[0].session;
+      return drawn;
+    });
+  };
 
-  const narrowTo = (session) => { filter.value = session; state.recordingsFilter = session; refilter(); };
+  /// Narrows the list to a session from the row of entry `name`, which stays
+  /// where it is in the window.
+  const narrowTo = (session, name) => {
+    const { top } = rows.get(name).getBoundingClientRect();
+    filter.value = session;
+    refilter(name);
+    settle(name, top);
+  };
 
-  const row = (e, previous, view) => {
+  /// Scrolls the row of entry `name` to `top` in the window, or to its middle
+  /// for null, clear of the sticky header and of the window's end.
+  const settle = (name, top) => {
+    const box = rows.get(name).getBoundingClientRect();
+    const header = document.querySelector("header.top").getBoundingClientRect().bottom;
+    const wanted = Math.max(header, Math.min(top ?? window.innerHeight / 2, window.innerHeight - box.height));
+    window.scrollBy(0, box.top - wanted);
+  };
+
+  /// `attempts` is how many a group's newest row stands for, and `toggle`
+  /// what unfolds them.
+  const row = (e, previous, view, attempts = 1, toggle = null) => {
     const turn = view.get(e.name);
     const remove = h("button", { type: "button", class: "small danger" }, "Delete");
     remove.addEventListener("click", async (event) => {
       event.stopPropagation();
-      if (!confirm(`Delete recording ${e.name}?`)) return;
+      const called = `"${entryName(e)}", ${fmt.time(e.at)}`;
+      if (!confirm(attempts > 1
+        ? `Delete the newest of ${attempts} attempts at ${called}? The earlier ${attempts - 1} stay.`
+        : `Delete the recording ${called}?`)) return;
       remove.disabled = true;
       try {
         await api(`/api/recordings/${encodeURIComponent(e.name)}`, { method: "DELETE" });
@@ -213,8 +262,9 @@ function recordings(view, opened) {
       }
     });
     const tr = openRow({
-      class: `clickable ${e.name === opened ? "selected" : ""}`,
+      class: `clickable ${e.name === last ? "selected" : ""}`,
       "data-key": e.name,
+      "aria-current": e.name === last ? "true" : null,
       "aria-label": e.session
         ? `Recording ${e.request_id}, session ${sessionNumber(e.session)}`
         : `Recording ${e.request_id}`,
@@ -222,7 +272,7 @@ function recordings(view, opened) {
       h("td", railCell(e.session, previous),
         fmt.time(e.at),
         h("div", { class: "sub" },
-          e.session ? sessionMark(e.session, narrowTo) : null,
+          e.session ? sessionMark(e.session, (session) => narrowTo(session, e.name)) : null,
           // Where the request sits in its turn, which the absolute time of a
           // row among rows of other sessions does not say.
           turn.starts || turn.offset === null ? null : [e.session ? " · " : null, `+${fmt.ms(turn.offset)}`])),
@@ -232,7 +282,9 @@ function recordings(view, opened) {
       // rows and the bare one they meet is one turn.
       h("td", { class: `prompt-cell${turn.starts ? "" : " rail turn-rail"}` },
         entryPrompt(e, turn.repeatsPrompt),
-        h("div", { class: "sub entry-facts" }, entryFacts(e))),
+        // The toggle is on the facts line, not the prompt above it: that one
+        // is clipped, which would hide it.
+        h("div", { class: "sub entry-facts" }, entryFacts(e, toggle))),
       h("td", { class: "mono nowrap" }, e.model || "–", h("div", { class: "sub" }, e.backend || "")),
       h("td", null, statusBadge(e.status)),
       h("td", null, entryOutcome(e)),
@@ -241,16 +293,26 @@ function recordings(view, opened) {
     rows.set(e.name, tr);
     return tr;
   };
-  const draw = () => {
+
+  /// What the list leaves out, as a sentence; empty when it holds everything.
+  const unlisted = () => {
+    const older = data.total - data.entries.length;
+    return older > 0 ? `Only the newest ${fmt.int(data.entries.length)} recordings are listed and searched; ${fmt.int(older)} older ${older === 1 ? "one is" : "ones are"} not.` : "";
+  };
+
+  /// `hold` keeps every row drawn before on the page and on its own; without
+  /// it the list is drawn afresh. The row of entry `name` is drawn whatever
+  /// `limit` and folds say, with a page of rows from it on so that it can sit
+  /// anywhere in the window.
+  const draw = (hold, name = null) => {
     if (!data) return;
     rows.clear();
-    reveals.clear();
+    removeAll.disabled = !data.total;
     if (!data.dir) {
-      removeAll.disabled = true;
       replace(list, banner(["Body recording is off. Set ", h("code", null, "logging.body_dir"), " or pass ", h("code", null, "--body-dir"), " to record each exchange."], "info"));
       return;
     }
-    const needle = filter.value.trim();
+    const needle = state.recordingsFilter.trim();
     const entries = shown();
     const turns = turnsOf(data.entries);
     // Turn membership is a property of the recording, not of what the filter
@@ -261,24 +323,24 @@ function recordings(view, opened) {
       const turn = turns.get(e.name);
       return [e.name, { ...turn, repeatsPrompt: turn.head === e.name || !shownNames.has(turn.head) }];
     }));
-    const more = h("button", { type: "button", class: "small", "data-key": "more" });
-    const moreLine = h("p", { class: "note" }, more);
-    // A group is one row with its attempts; both counts are in groups, so
-    // "50 more" adds 50 rows.
-    const label = () => {
-      moreLine.hidden = limit >= grouped.length;
-      replace(more, `Show ${fmt.int(Math.min(LIST_PAGE, grouped.length - limit))} more of ${fmt.int(grouped.length - limit)} not shown`);
-    };
-    const grouped = groups(entries);
-    const drawn = table(["Time", "Sends", "Model", "Status", "Outcome", ["On disk", "num"], ""], rowsFor(grouped.slice(0, limit), null, view),
-      { empty: needle ? "No recording matches." : "No recording yet." });
-    more.addEventListener("click", () => {
-      const last = grouped[limit - 1];
-      append(drawn.querySelector("tbody"), rowsFor(grouped.slice(limit, limit + LIST_PAGE), last && last[0].session, view));
-      limit += LIST_PAGE;
-      label();
-    });
-    label();
+    const grouped = groups(entries, new Set(hold ? leads : []));
+    if (hold && leads.length) {
+      const end = leads[leads.length - 1];
+      limit = Math.max(limit, grouped.findIndex((group) => group[0].name === end) + 1);
+    }
+    const holding = grouped.findIndex((group) => group.some((e) => e.name === name));
+    if (holding >= 0) {
+      limit = Math.max(limit, holding + LIST_PAGE);
+      if (grouped[holding][0].name !== name) unfolded.add(name);
+    }
+    // One unfolded member unfolds the group, whichever attempt leads it now.
+    for (const group of grouped) {
+      if (group.some((e) => unfolded.has(e.name))) group.forEach((e) => unfolded.add(e.name));
+    }
+    const drawn = grouped.slice(0, limit);
+    leads = drawn.map((group) => group[0].name);
+    keepList({ filter: sessionCalled(needle.toLowerCase()) ?? filter.value, limit });
+    const hidden = grouped.length - drawn.length;
     // The rows can be fewer than the recordings twice over, so both say so.
     const folded = entries.length - grouped.length;
     rerender(list,
@@ -286,41 +348,92 @@ function recordings(view, opened) {
         data.total > data.entries.length ? ` The newest ${fmt.int(data.entries.length)} are listed.` : "",
         needle ? ` ${fmt.int(entries.length)} match(es) the filter.` : "",
         folded ? ` ${fmt.int(folded)} grouped under a later attempt.` : ""),
-      drawn,
-      moreLine);
+      table(["Time", "Sends", "Model", "Status", "Outcome", ["On disk", "num"], ""], rowsFor(drawn, view),
+        { empty: needle ? `No recording matches. ${unlisted()}` : "No recording yet." }),
+      // A group is one row with its attempts; both counts are in groups, so
+      // "50 more" adds 50 rows.
+      hidden
+        ? h("p", { class: "note" }, h("button", {
+          type: "button",
+          class: "small",
+          "data-key": "more",
+          onclick: () => { limit += LIST_PAGE; draw(true); },
+        }, `Show ${fmt.int(Math.min(LIST_PAGE, hidden))} more of ${fmt.int(hidden)} not shown`))
+        : drawn.length && unlisted() ? h("p", { class: "note" }, unlisted()) : null);
   };
-  const refilter = () => {
+
+  /// Applies the filter as it now stands, from the top of the list, with the
+  /// row of entry `name` among what is drawn.
+  const refilter = (name = null) => {
+    state.recordingsFilter = filter.value;
     limit = LIST_PAGE;
-    draw();
+    draw(false, name);
   };
+
+  /// The buttons that step from the open entry, newer and older.
+  let steps = [];
+
+  /// Points the steps at the entries beside the open one, in the list as
+  /// filtered or in the whole list when the filter hides the open entry.
+  /// Returns the open entry as listed, if it is.
+  const aim = () => {
+    const filtered = shown();
+    const within = filtered.some((e) => e.name === opened);
+    const entries = within ? filtered : data.entries;
+    const at = entries.findIndex((e) => e.name === opened);
+    // Both step through the list as filtered, which is what a reader who
+    // left a filter on has to be told before a gap reads as a lost recording.
+    const needle = within ? state.recordingsFilter.trim() : "";
+    const point = (button, label, entry, none) => {
+      replace(button, needle ? `${label} (filtered)` : label);
+      button.disabled = !entry;
+      button.title = [entry ? entryName(entry) : none, needle ? `within the filter "${needle}"` : null].filter(Boolean).join(" · ");
+      button.onclick = () => go("recordings", entry.name);
+    };
+    point(steps[0], "Newer", at < 0 ? null : entries[at - 1], null);
+    point(steps[1], "Older", at < 0 ? null : entries[at + 1], unlisted() || "No older recording");
+    return entries[at];
+  };
+
   // A box per opening, so an earlier opening still loading fills nothing shown.
   const open = (name) => {
-    rows.get(opened)?.classList.remove("selected");
+    const from = opened;
+    if (name && !from) place = rows.get(name)?.getBoundingClientRect().top ?? null;
     opened = name;
-    reveals.get(name)?.();
-    rows.get(opened)?.classList.add("selected");
     // The inspector needs the width the list is using, and a conversation
     // drawn above the list used to push it off the page entirely.
     listPanel.hidden = Boolean(opened);
-    // The box is kept while the same recording stays open: a recording still
-    // being written is re-read every second, and a fresh box would leave
-    // `inspect` nothing to carry the reader's place over from.
     if (!opened || !data) {
       replace(inspector);
       box = null;
+      if (from && !opened) back();
       return;
     }
+    last = opened;
+    // The box is kept while the same recording stays open: a recording still
+    // being written is re-read every second, and a fresh box would leave
+    // `inspect` nothing to carry the reader's place over from.
     if (!box || boxFor !== opened) {
       box = h("div");
       boxFor = opened;
       replace(inspector, box);
     }
-    // Newer and older follow the list as filtered, or the whole list when
-    // the filter hides the opened entry.
-    const filtered = shown();
-    const entries = filtered.some((e) => e.name === opened) ? filtered : data.entries;
-    const at = entries.findIndex((e) => e.name === opened);
-    inspect(box, opened, at < 0 ? null : entries[at].files, { newer: entries[at - 1], older: at < 0 ? undefined : entries[at + 1] }, data.entries);
+    steps = [0, 1].map(() => h("button", { type: "button", class: "small" }));
+    const entry = aim();
+    inspect(box, opened, entry ? entry.files : null, steps, data.entries);
+  };
+
+  /// Shows the list again at the entry last open, as far down the window as
+  /// the row the reader left it by, then reads what was recorded meanwhile.
+  const back = () => {
+    draw(true, last);
+    if (rows.has(last)) {
+      settle(last, place);
+      rows.get(last).focus({ preventScroll: true });
+    } else {
+      window.scrollTo(0, 0);
+    }
+    poll();
   };
 
   let box = null;
@@ -337,24 +450,22 @@ function recordings(view, opened) {
     drawn = signature;
     // Numbered before the filter leaves any out, so it can name them all.
     for (const e of data.entries) if (e.session) sessionNumber(e.session);
-    draw();
-    // Every load rebuilds the rows, so the open recording is opened again:
-    // its row is re-selected, an attempt it folds under is revealed, and what
-    // it shows is read from the entry as it now stands.
+    // At the top of the page the reader watches rows arrive; anywhere else
+    // what they are reading stays.
+    draw(Boolean(opened) || window.scrollY > 0);
+    // What the open recording shows is read from the entry as it now stands.
     if (opened) open(opened);
   };
 
   let typing = null;
   filter.addEventListener("input", () => {
     clearTimeout(typing);
-    typing = setTimeout(() => {
-      state.recordingsFilter = filter.value;
-      refilter();
-    }, 150);
+    typing = setTimeout(refilter, 150);
   });
   refresh.addEventListener("click", () => poll());
   removeAll.addEventListener("click", async () => {
-    if (!confirm("Delete every recording? This cannot be undone.")) return;
+    const filtered = state.recordingsFilter.trim() ? `, not only the ${fmt.int(shown().length)} matching the filter` : "";
+    if (!confirm(`Delete all ${fmt.int(data.total)} recording(s)${filtered}? Recordings still being written go too. This cannot be undone.`)) return;
     removeAll.disabled = true;
     try {
       const result = await api("/api/recordings", { method: "DELETE" });
@@ -368,7 +479,7 @@ function recordings(view, opened) {
     } catch (error) {
       if (!(error instanceof SignedOut)) replace(inspector, banner(error.message));
     } finally {
-      removeAll.disabled = false;
+      removeAll.disabled = !data.total;
     }
   });
 
@@ -380,22 +491,33 @@ function recordings(view, opened) {
     const entry = opened && data ? data.entries.find((e) => e.name === opened) : null;
     return Boolean(entry) && !entry.outcome && !entry.unreadable;
   };
+  /// Reads the list for the steps alone; false when there is nothing to show
+  /// for it.
+  const reread = async () => {
+    try {
+      data = await api("/api/recordings");
+    } catch {
+      return false;
+    }
+    if (!opened) return false;
+    aim();
+    return true;
+  };
   const poll = polled(list, load);
   poll();
   // Only while the list is what is on screen: re-reading it under a finished
-  // recording would fetch that recording's files again for nothing.
-  every(5000, () => { if (!opened) poll(); });
+  // recording would fetch that recording's files again for nothing. The
+  // newest one waits for a newer to step to, which takes the list alone.
+  every(5000, () => {
+    if (!opened) poll();
+    else if (steps.length && steps[0].disabled && !openIsRunning()) reread();
+  });
   // A stream grows under the reader, so the one case worth re-reading is an
   // open recording still being written. Only its summary and body are drawn
   // again; the full redraw waits for the end, where it settles the result and
   // the sizes for good.
   every(1000, async () => {
-    if (!openIsRunning()) return;
-    try {
-      data = await api("/api/recordings");
-    } catch {
-      return;
-    }
+    if (!openIsRunning() || !await reread()) return;
     if (openIsRunning()) await live?.refresh();
     else poll();
   });
@@ -481,27 +603,29 @@ function turnsOf(entries) {
   return turns;
 }
 
-/// Message count and request id under an entry's prompt. The session is not
-/// among them: the row's rail carries it.
-function entryFacts(e) {
+/// Message count and request id under an entry's prompt, with the `toggle` of
+/// its attempts. The session is not among them: the row's
+/// rail carries it.
+function entryFacts(e, toggle) {
   const facts = [];
-  if (e.messages !== null && e.messages !== undefined) facts.push(`${e.messages} message(s)`);
-  if (e.stream !== null && e.stream !== undefined) facts.push(e.stream ? "stream" : WHOLE);
+  if (e.messages !== null) facts.push(`${e.messages} message(s)`);
+  if (e.stream !== null) facts.push(e.stream ? "stream" : WHOLE);
   if (e.path && !/^\/v1\/(messages|chat\/completions)(\?|$)/.test(e.path)) facts.push(h("span", { class: "mono" }, e.path));
   facts.push(h("span", { class: "mono" }, e.request_id));
+  if (toggle) facts.push(toggle);
   return facts.flatMap((fact, i) => (i ? [" · ", fact] : [fact]));
 }
 
 // ---------------------------------------------------------------- inspector
 
 /// `files` are the entry's files as listed; without them every known name is
-/// tried. `neighbors` holds the listed entries just `newer` and `older`;
+/// tried. `steps` are the buttons to the entries beside this one;
 /// `listed` is the whole list, where earlier requests of the session are found.
 /// The open recording and how to read it again, while it is one the router
 /// is still writing. Null whenever nothing is open or the open one is done.
 let live = null;
 
-async function inspect(target, name, files, neighbors, listed) {
+async function inspect(target, name, files, steps, listed) {
   // What was read out of the request stands when the recording is opened again
   // at its end: a comparison takes as many files as it reads.
   const parsed = live?.name === name ? live.parsed : {};
@@ -563,22 +687,11 @@ async function inspect(target, name, files, neighbors, listed) {
       press();
       return h("span", { class: "segmented", role: "group", "aria-label": label }, buttons);
     };
-    // Both step through the list as filtered, which is what a reader who
-    // left a filter on has to be told before a gap reads as a lost recording.
-    const filtered = state.recordingsFilter.trim();
-    const step = (label, entry) => h("button", {
-      type: "button",
-      class: "small",
-      disabled: !entry,
-      title: [entry ? entryName(entry) : null,
-        filtered ? `within the filter "${filtered}"` : null].filter(Boolean).join(" · ") || null,
-      onclick: () => go("recordings", entry.name),
-    }, filtered ? `${label} (filtered)` : label);
     const title = exchange.meta ? exchange.meta.request_id : name;
     // Whole before it is handed over: `rerender` puts back what the reader
     // had open and where they were, which an empty body has no room for.
     draw();
-    const whole = panel(`Recording ${title}`, [step("Newer", neighbors.newer), step("Older", neighbors.older), close],
+    const whole = panel(`Recording ${title}`, [steps, close],
       facts,
       h("div", { class: "controls" }, segmented("File", "recordingPart", PARTS), segmented("View", "recordingView", VIEWS)),
       body);
