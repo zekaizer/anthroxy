@@ -2031,7 +2031,7 @@ function statsContent(data) {
     table(headers("Date"), dayRows, { empty: "No request in this range." }),
     h("p", { class: "note" },
       "Latency percentiles count successful, complete requests only; speed is output tokens over the time after the first token of streamed answers. ",
-      "A hit rate counts only the models whose backend reports cache counters at all; of those, a request without them counts as a miss. vLLM ships with prefix caching on and ",
+      "A hit rate counts only what a backend said of its cache: once it has reported cached tokens of a model, a later whole answer without cache counters counts as a miss. vLLM ships with prefix caching on and ",
       h("code", null, "--enable-prompt-tokens-details"), " off, and SGLang with ",
       h("code", null, "--enable-cache-report"), " off, so a silent backend is not one that never hit. Files: ",
       h("code", null, data.dir), "."),

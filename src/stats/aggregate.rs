@@ -1,6 +1,6 @@
 //! Per-model and per-day figures over a range of records.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
@@ -57,6 +57,15 @@ impl Range {
         now.checked_sub(jiff::SignedDuration::from_hours(24 * days))
             .ok()
     }
+
+    /// Where the records [`aggregate`] is given start: a week ahead of the
+    /// range, so that a backend is known to report its cache on a day when it
+    /// had nothing to report.
+    pub fn read_since(self, now: jiff::Timestamp) -> Option<jiff::Timestamp> {
+        self.since(now)?
+            .checked_sub(jiff::SignedDuration::from_hours(24 * 7))
+            .ok()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -111,10 +120,10 @@ pub struct Row {
     /// Read tokens over the prompt tokens of the requests whose backend
     /// reports caching at all; `None` when none of them does.
     pub cache_hit_rate: Option<f64>,
-    /// Requests whose backend said nothing about caching, nor of any cached
-    /// token of that model in the whole report, so they are in no hit rate. A
-    /// backend can cache well and report nothing: vLLM ships with prefix caching
-    /// on and `--enable-prompt-tokens-details` off.
+    /// Requests in no hit rate: they came without cache counts, and either not
+    /// whole or before their backend first reported a cached token of the model.
+    /// A backend can cache well and report nothing: vLLM ships with prefix
+    /// caching on and `--enable-prompt-tokens-details` off.
     pub cache_silent: u64,
     /// Output tokens over the time between first content and end, streamed
     /// complete exchanges only.
@@ -167,23 +176,26 @@ pub fn generation(
     (millis >= MIN_GENERATION_MS && tokens > 0).then_some(Generation { tokens, millis })
 }
 
-/// Figures over `records`, which the caller read for `range` ending `now`. A
-/// record of [`Outcome::AskedToResend`] is in none of them - the same turn
-/// follows as a record of its own.
+/// Figures over the `records` of `range` ending `now`; one from before it only
+/// tells that its backend reports caching ([`Range::read_since`]). A record of
+/// [`Outcome::AskedToResend`] is in none of them - the same turn follows as a
+/// record of its own.
 pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) -> Report {
+    let since = range.since(now);
+    let mut telling = Telling::new();
+    for record in records {
+        if record
+            .usage
+            .is_some_and(|usage| usage.cache_read > 0 || usage.cache_creation > 0)
+        {
+            let first = telling.entry(served_by(record)).or_insert(record.ts);
+            *first = record.ts.min(*first);
+        }
+    }
     let records: Vec<&StatsRecord> = records
         .iter()
+        .filter(|record| since.is_none_or(|since| record.ts >= since))
         .filter(|record| record.outcome != Outcome::AskedToResend)
-        .collect();
-    let since = range.since(now);
-    let telling: Telling = records
-        .iter()
-        .filter(|record| {
-            record
-                .usage
-                .is_some_and(|usage| usage.cache_read > 0 || usage.cache_creation > 0)
-        })
-        .map(|record| served_by(record))
         .collect();
     let mut total = Group::new("total", false);
     let mut models: BTreeMap<String, Group> = BTreeMap::new();
@@ -254,10 +266,10 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
     }
 }
 
-/// What serves the models whose cached tokens were reported at least once. Of
-/// these a response whose usage came whole, with its output, and has no cache
-/// count is a miss: LiteLLM leaves out a zero.
-type Telling<'a> = HashSet<(Option<&'a str>, Option<&'a str>)>;
+/// What serves the models whose cached tokens were reported, and since when. A
+/// later response of these whose usage came whole, with its output, and has no
+/// cache count is a miss: LiteLLM leaves out a zero.
+type Telling<'a> = HashMap<(Option<&'a str>, Option<&'a str>), jiff::Timestamp>;
 
 fn served_by(record: &StatsRecord) -> (Option<&str>, Option<&str>) {
     (record.backend.as_deref(), record.upstream_model.as_deref())
@@ -385,7 +397,10 @@ impl Group {
             row.cache_creation_tokens = row
                 .cache_creation_tokens
                 .saturating_add(usage.cache_creation);
-            let missed = usage.output.is_some() && telling.contains(&served_by(record));
+            let missed = usage.output.is_some()
+                && telling
+                    .get(&served_by(record))
+                    .is_some_and(|first| record.ts >= *first);
             if usage.cache_known() || missed {
                 self.cache_prompt = self.cache_prompt.saturating_add(usage.prompt());
             } else {

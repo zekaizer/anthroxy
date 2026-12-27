@@ -540,17 +540,20 @@ fn a_hit_rate_counts_only_the_requests_that_reported_caching() {
     assert_eq!(report.total.cache_silent, 1);
 
     // LiteLLM leaves a count of zero out, so a backend that reports a hit of a
-    // model and says nothing of the next request tells of a miss.
+    // model and says nothing of the next request tells of a miss. What it
+    // served before says nothing yet: its reporting may have been turned on.
     telling.model = silent.model.clone();
     telling.upstream_model = silent.upstream_model.clone();
+    let before = silent.clone();
+    silent.ts = ts("2026-09-11T10:02:00Z");
     let report = aggregate(
-        &[silent.clone(), telling],
+        &[before, telling, silent.clone()],
         Range::Day,
         "2026-09-11T12:00:00Z".parse().unwrap(),
     );
     for row in [&report.total, &report.models[0], &report.days[0]] {
         assert_eq!(row.cache_hit_rate, Some(0.08), "80 of 1,000: {}", row.key);
-        assert_eq!(row.cache_silent, 0, "{}", row.key);
+        assert_eq!(row.cache_silent, 1, "{}", row.key);
     }
 
     // Nothing reported at all: there is no rate to quote, not a rate of zero.
@@ -561,6 +564,27 @@ fn a_hit_rate_counts_only_the_requests_that_reported_caching() {
     );
     assert_eq!(report.models[0].cache_hit_rate, None);
     assert_eq!(report.models[0].cache_silent, 1);
+}
+
+/// A day of misses alone reads as a backend without cache counters, unless what
+/// it reported the day before is known.
+#[test]
+fn a_report_before_the_range_tells_a_miss_in_it() {
+    let mut hit = record("2026-09-09T10:00:00Z", Some("fast"));
+    hit.usage.as_mut().unwrap().cache_reported = true;
+    let mut miss = record("2026-09-11T10:00:00Z", Some("fast"));
+    miss.usage = Some(TokenUsage {
+        input: Some(100),
+        output: Some(50),
+        cache_read: 0,
+        cache_creation: 0,
+        cache_reported: false,
+    });
+    let report = aggregate(&[hit, miss], Range::Day, ts("2026-09-11T12:00:00Z"));
+    assert_eq!(report.total.requests, 1, "what came before is in no figure");
+    assert_eq!(report.days.len(), 1);
+    assert_eq!(report.total.cache_hit_rate, Some(0.0));
+    assert_eq!(report.total.cache_silent, 0);
 }
 
 /// Comparing models over time needs each model's own points on the buckets
