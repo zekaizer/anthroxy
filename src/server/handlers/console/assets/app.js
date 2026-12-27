@@ -127,18 +127,26 @@ function rerender(el, ...children) {
   const saved = new Map();
   walkViewState(el, (key, node, kind) => { saved.set(key, VIEW_STATE[kind].read(node)); });
   const focus = focusPlace(el);
-  const place = readingPlace();
+  // What is not on the page yet moves nothing on it.
+  const place = el.isConnected ? readingPlace() : null;
   // Measuring the new content lays it out, and a page shorter for a moment
   // would have its scroll cut to what is there: what a `<details>` or a chart
   // fills in follows only later.
   el.style.minHeight = `${el.offsetHeight}px`;
   replace(el, ...children);
-  walkViewState(el, (key, node, kind) => {
-    if (saved.has(key)) VIEW_STATE[kind].restore(node, saved.get(key));
+  walkViewState(el, (key, node, kind, first) => {
+    const known = saved.has(key) ? key : first;
+    if (saved.has(known)) VIEW_STATE[kind].restore(node, saved.get(known));
   });
   if (focus) restoreFocus(el, focus);
   holdPlace(place);
-  requestAnimationFrame(() => { el.style.minHeight = ""; });
+  const held = window.scrollY;
+  requestAnimationFrame(() => {
+    // The held height kept the margins inside `el` from meeting those around
+    // it. The place is held again without it, unless the reader has scrolled.
+    el.style.minHeight = "";
+    if (window.scrollY === held) holdPlace(place);
+  });
 }
 
 const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
@@ -170,26 +178,29 @@ function restoreFocus(el, { key, index }) {
 /// What a reader scrolled down the page is looking at: the rows and messages
 /// on screen with where each sits, and the scroll position for when none of
 /// them survives the redraw. Those nearest the line a reader's eyes rest on
-/// come first, and a panel only after everything inside it: rows added at its
-/// top move what it holds. Null at the top of the page, where the reader sees
-/// new rows arrive instead.
+/// come first, and one that holds others only after everything inside it: rows
+/// added at its top move what it holds. Null at the top of the page, where the
+/// reader sees new rows arrive instead.
 function readingPlace() {
   if (window.scrollY === 0) return null;
   const line = window.innerHeight / 3;
   const marks = [];
-  for (const node of document.querySelectorAll("#view [data-key], #view [data-message]")) {
+  for (const node of document.querySelectorAll(PLACES)) {
     // A hidden row measures at the top of the viewport, wherever it sits.
     const { top, bottom, height } = node.getBoundingClientRect();
     if (!height || bottom <= 0 || top >= window.innerHeight) continue;
     marks.push({
       node, top, find: placeSelector(node),
-      outer: node.matches("section.panel"),
+      outer: node.querySelector(PLACES) !== null,
       away: Math.max(top - line, line - bottom, 0),
     });
   }
-  marks.sort((a, b) => a.outer - b.outer || a.away - b.away);
+  // Reversed, for the innermost of those around the line.
+  marks.reverse().sort((a, b) => a.outer - b.outer || a.away - b.away);
   return { marks, y: window.scrollY };
 }
+
+const PLACES = "#view [data-key], #view [data-message]";
 
 function placeSelector(node) {
   const name = node.dataset.key === undefined ? "message" : "key";
@@ -235,16 +246,24 @@ const VIEW_STATE = {
   },
 };
 
+/// Calls `visit(key, node, kind, first)` for all of `el`'s view state. Boxes
+/// are counted by panel and by tool call. `first` is the call's first box for a
+/// clipped text: a call's input is one text while it streams and one for each
+/// field once it is whole.
 function walkViewState(el, visit) {
   for (const [kind, { select }] of Object.entries(VIEW_STATE)) {
     const counts = new Map();
     // One at a time, not a list read ahead: opening one can add more after it.
     for (let node = nextMatch(el, null, select); node; node = nextMatch(el, node, select)) {
-      const section = node.closest("section.panel");
-      const prefix = `${section && el.contains(section) ? section.dataset.key : ""}|${kind}`;
+      const within = (selector, name) => {
+        const holder = node.closest(selector);
+        return holder && el.contains(holder) ? holder.dataset[name] : "";
+      };
+      const call = within("[data-call]", "call");
+      const prefix = `${within("section.panel", "key")}|${call}|${kind}`;
       const index = counts.get(prefix) || 0;
       counts.set(prefix, index + 1);
-      visit(`${prefix}|${index}`, node, kind);
+      visit(`${prefix}|${index}`, node, kind, call && kind === "whole" ? `${prefix}|0` : null);
     }
   }
 }
@@ -1789,8 +1808,9 @@ function reveal(target) {
   window.scrollTo({ top: window.scrollY + top - header - gap });
 }
 
-function fact(label, value) {
-  return [h("dt", null, label), h("dd", null, value)];
+/// `key` is for a line that a refresh can add others above.
+function fact(label, value, key) {
+  return [h("dt", { "data-key": key }, label), h("dd", null, value)];
 }
 
 /// A setting the request left out, said so rather than drawn as a dash.

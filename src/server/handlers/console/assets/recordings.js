@@ -630,7 +630,7 @@ async function inspect(target, name, files, steps, listed) {
     exchange.earlier = comparable(exchange.meta, before);
     exchange.otherFormat = before.filter((e) => e.path && dialectOf(e.path) !== exchange.dialect).length;
 
-    const body = h("div");
+    const body = h("div", { "data-key": "reading" });
     const facts = h("div");
     const drawFacts = () => rerender(facts, summaryFacts(exchange, drawFacts));
     const read = () => (state.recordingView === "raw"
@@ -758,22 +758,23 @@ function summaryFacts(exchange, redraw) {
     && !("response" in exchange.parsed);
   const response = foldable && !heavy ? parsedOnce(exchange, "response", () => foldResponse(file, exchange.dialect)) : null;
   const usage = response && !(response instanceof Error) && response.usage ? usageText(response.usage) : null;
+  const line = (label, value) => fact(label, value, `fact:${label}`);
   return h("dl", { class: "facts", "data-key": "facts" },
-    fact("Request", `${m.method} ${m.path}${m.stream ? " (stream)" : ""}, ${fmt.time(m.received_at)}`),
+    line("Request", `${m.method} ${m.path}${m.stream ? " (stream)" : ""}, ${fmt.time(m.received_at)}`),
     // The line the list draws this recording by, so what a reader clicked is
     // the first thing the panel says.
-    m.step ? fact("Sends", h("span", { class: "mono" }, m.step)) : null,
-    fact("Prompt", m.prompt
+    m.step ? line("Sends", h("span", { class: "mono" }, m.step)) : null,
+    line("Prompt", m.prompt
       ? h("div", { class: "clamp" }, m.prompt)
       : h("span", { class: "muted" }, m.step ? "none: the model was woken with nothing typed" : "none")),
-    m.session ? fact("Session", sessionFact(m.session)) : null,
-    fact("Route", [h("span", { class: "mono" }, route.join(" ")), ` on ${m.backend}`]),
-    fact("Result", [statusBadge(m.status), " ", recordedOutcome(m), m.outcome && m.outcome !== "complete" ? ` ${m.outcome}` : "",
+    m.session ? line("Session", sessionFact(m.session)) : null,
+    line("Route", [h("span", { class: "mono" }, route.join(" ")), ` on ${m.backend}`]),
+    line("Result", [statusBadge(m.status), " ", recordedOutcome(m), m.outcome && m.outcome !== "complete" ? ` ${m.outcome}` : "",
       m.attempts > 1 ? `, ${m.attempts} attempts` : "",
       m.latency_ms !== undefined ? `, headers ${fmt.ms(m.latency_ms)}` : "",
       m.duration_ms !== undefined ? `, total ${fmt.ms(m.duration_ms)}` : ""]),
-    fact("Size", `request ${fmt.bytes(exchange.files.request ? exchange.files.request.bytes : null)}, response ${fmt.bytes(m.response_bytes)}`),
-    usage ? fact("Tokens", usage) : null,
+    line("Size", `request ${fmt.bytes(exchange.files.request ? exchange.files.request.bytes : null)}, response ${fmt.bytes(m.response_bytes)}`),
+    usage ? line("Tokens", usage) : null,
     usage ? cacheFact(response.usage) : null,
     heavy ? fact("Tokens", countTokens(exchange, redraw)) : null);
 }
@@ -1710,11 +1711,16 @@ function capped(text, needle) {
 /// wheel away from the page, and leaves the page's own scrollbar moving a
 /// distance that means nothing.
 ///
-/// `rerender` expands again what the reader expanded: the box of a long text
-/// carries `data-cap`, and its button `data-expand` for as long as it is cut.
+/// `rerender` shows again in whole what was shown in whole: the box of a text
+/// carries `data-cap`, and its button `data-expand` for as long as it is cut. A
+/// short one carries it too, since one still being written can become long.
 function capBlock(draw, text, needle) {
   const lines = occurrences(text, "\n") + 1;
-  if (lines <= CAP_LINES && text.length <= CAP_CHARS) return draw(text);
+  if (lines <= CAP_LINES && text.length <= CAP_CHARS) {
+    const short = draw(text);
+    short.dataset.cap = "";
+    return short;
+  }
   const lower = needle ? lowered(text) : "";
   const first = needle ? lower.indexOf(needle) : -1;
   const all = `Show all ${fmt.int(lines)} line(s) · ${fmt.bytes(byteSize(text))}`;
@@ -1854,7 +1860,7 @@ function responseView(exchange) {
       folded.choices > 1 ? fact("Choices", `${folded.choices}; the first is the one the router relayed and the one shown`) : null),
     bare || folded.counted ? null : [
       h("h3", null, "Content"),
-      folded.blocks.length ? folded.blocks.map((b) => blockView(b, NO_CONTEXT)) : h("p", { class: "note" }, "No content."),
+      h("div", { "data-key": "content" }, folded.blocks.length ? folded.blocks.map((b) => blockView(b, NO_CONTEXT)) : h("p", { class: "note" }, "No content.")),
     ],
     folded.counted ? h("p", { class: "note" }, "A token count carries no message.") : null,
   ];
@@ -2124,10 +2130,10 @@ function metaView(exchange) {
   const m = exchange.meta;
   if (!m) return banner("meta.json does not read as JSON; Raw shows it as recorded.", "info");
   const headers = (map) => table(["Header", "Value"], Object.entries(map || {}).map(([name, value]) =>
-    h("tr", null, h("td", { class: "mono nowrap" }, name), h("td", { class: "mono wrap-anywhere" }, value))),
+    h("tr", { "data-key": `response:${name}` }, h("td", { class: "mono nowrap" }, name), h("td", { class: "mono wrap-anywhere" }, value))),
   { empty: "None recorded." });
   const sent = table(["Header", "Value", "From"], (m.request_headers || []).map((x) =>
-    h("tr", null,
+    h("tr", { "data-key": `sent:${x.name}` },
       h("td", { class: "mono nowrap" }, x.name),
       h("td", { class: "mono wrap-anywhere" }, x.value),
       h("td", null, kindBadge(x.source)))),
@@ -2135,7 +2141,7 @@ function metaView(exchange) {
   const shown = new Set(["request_headers", "dropped_headers", "response_headers"]);
   return [
     table(["Field", "Value"], Object.entries(m).filter(([key]) => !shown.has(key)).map(([key, value]) =>
-      h("tr", null, h("td", { class: "mono nowrap" }, key), h("td", { class: "mono wrap-anywhere" }, typeof value === "string" ? value : JSON.stringify(value))))),
+      h("tr", { "data-key": `field:${key}` }, h("td", { class: "mono nowrap" }, key), h("td", { class: "mono wrap-anywhere" }, typeof value === "string" ? value : JSON.stringify(value))))),
     h("h3", null, "Request headers, as the backend received them"),
     h("p", { class: "note" }, "Every header the backend saw. ",
       h("code", null, "transport"), " is what the HTTP client frames the request with; ",
@@ -2149,7 +2155,7 @@ function metaView(exchange) {
         " replaced, and what its ", h("code", null, "kind"),
         " does not take. The rest go on every request whatever the configuration says."),
       table(["Header", "Value", "Why"], [...m.dropped_headers].sort(byDropReason).map((x) =>
-        h("tr", null,
+        h("tr", { "data-key": `dropped:${x.name}` },
           h("td", { class: "mono nowrap" }, x.name),
           h("td", { class: "mono wrap-anywhere" }, x.value),
           h("td", null, CHOSEN_DROPS.includes(x.reason) ? badge(dropLabel(x.reason), "info") : kindBadge(dropLabel(x.reason)))))),

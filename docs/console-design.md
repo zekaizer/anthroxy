@@ -83,9 +83,11 @@ two sessions share one.
   through `rerender`, never a bare `replace`, with the new content built whole
   before it is handed over. `rerender` holds the row or message nearest the
   upper third of the window, so give each a stable `data-key` (`data-message`
-  for a message); a clipped text that can be shown whole is a `data-cap` box
-  whose button carries `data-expand`. Only at the very top of the page do new
-  rows push the old ones down.
+  for a message), and give one to a block of text without rows and to a line
+  that others can appear above; a text that is clipped once it is long is a
+  `data-cap` box, short or long, whose button carries `data-expand`. Only at the
+  very top of the page do new rows push the old ones down. While text is
+  selected nothing is redrawn, and the header says so.
 - **`title` is not documentation.** It is for the value a cell had to shorten,
   such as a session id under its number.
 
