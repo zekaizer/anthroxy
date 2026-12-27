@@ -9,14 +9,15 @@ use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
 use tracing::Span;
 
-use crate::activity::Exchange;
+use crate::activity::{BodyFailure, Exchange};
 use crate::body_field::BodyField;
 use crate::observability::Recorder;
 use crate::openai::ResponseError;
 use crate::server::RouterError;
 use crate::server::buffered::read_all;
+use crate::server::handlers::proxy::{finish_recording, record_failure};
 use crate::server::ping::{PING_INTERVAL, Pings};
-use crate::server::relay::Relay;
+use crate::server::relay::{Relay, RelayOutcome};
 use crate::translate;
 use crate::upstream::{BodyRules, UpstreamResponse, is_event_stream};
 
@@ -61,9 +62,10 @@ pub async fn body(
     stream: bool,
     span: Span,
     started: Instant,
-    recorder: Option<Recorder>,
+    mut recorder: Option<Recorder>,
     exchange: &mut Option<Exchange>,
     cut: tokio::sync::watch::Receiver<bool>,
+    failure: BodyFailure,
     images_refused: &str,
 ) -> Result<(HeaderMap, Body), RouterError> {
     let mut headers = HeaderMap::new();
@@ -71,7 +73,15 @@ pub async fn body(
     if stream && is_event_stream(upstream.response.headers()) {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-        let relay = Relay::new(upstream.bytes_stream(), span, started, recorder, cut);
+        let relay = Relay::new(
+            upstream.bytes_stream(),
+            backend,
+            span,
+            started,
+            recorder,
+            cut,
+            failure,
+        );
         let translator = translate::Translator::new(relay, upstream_model, backend);
         let body = match exchange.take() {
             Some(exchange) => Body::from_stream(Pings::new(
@@ -82,7 +92,7 @@ pub async fn body(
         };
         return Ok((headers, body));
     }
-    let raw = read_all(upstream, backend, recorder).await?;
+    let raw = read_all(upstream, backend, &mut recorder).await?;
     tracing::info!(
         bytes = raw.len(),
         duration_ms = started.elapsed().as_millis() as u64,
@@ -97,19 +107,28 @@ pub async fn body(
             detail: other.to_string(),
         },
     };
-    let (content_type, body) = if stream {
+    let translated = if stream {
         // The client reads events and nothing else, so a document is
         // replayed as the stream it stands for.
         tracing::warn!("backend answered a streaming request with a document");
-        let events = translate::document_events(&raw, upstream_model).map_err(bad)?;
-        ("text/event-stream", Bytes::from(events))
+        translate::document_events(&raw, upstream_model)
+            .map(|events| ("text/event-stream", Bytes::from(events)))
     } else {
-        let document = translate::response(&raw, upstream_model).map_err(bad)?;
-        ("application/json", Bytes::from(document))
+        translate::response(&raw, upstream_model)
+            .map(|document| ("application/json", Bytes::from(document)))
     };
-    if let Some(exchange) = exchange.take() {
-        exchange.finish_body(status, &body, Some(content_type));
-    }
+    let (content_type, body) = match translated {
+        Ok(answer) => answer,
+        Err(error) => {
+            let error = bad(error);
+            record_failure(recorder, &error);
+            return Err(error);
+        }
+    };
+    let failure = exchange
+        .take()
+        .and_then(|exchange| exchange.finish_body(status, &body, Some(content_type)));
+    finish_recording(recorder, &RelayOutcome::read(failure));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
     Ok((headers, Body::from(body)))
 }

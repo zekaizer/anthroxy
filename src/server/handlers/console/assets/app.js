@@ -5,6 +5,7 @@
 
 const TOKEN_KEY = "anthroxy.token";
 const SMOKE_MODEL_KEY = "anthroxy.smoke.model";
+const VIEW_KEY = "anthroxy.view";
 const TABS = [
   ["overview", "Overview"],
   ["requests", "Requests"],
@@ -19,6 +20,9 @@ const TABS = [
 /// how a list of hundreds is searched, not the scrollbar.
 const LIST_PAGE = 25;
 
+/// What the tab showed before a reload; see [`keepView`].
+const keptView = readKeptView();
+
 const state = {
   token: null,
   status: null,
@@ -29,13 +33,22 @@ const state = {
   /// Models the statistics draw against one another, in the order picked.
   statsCompared: [],
   envFormat: "sh",
-  requestsFilter: "",
-  errorsOnly: false,
-  recordingsFilter: "",
+  requestsFilter: keptView.requestsFilter || "",
+  errorsOnly: Boolean(keptView.errorsOnly),
+  /// The Requests list as the reader left it: how many rows it draws, the
+  /// newest request it has seen, and the row at the top of the window with
+  /// its place there, null for a list that was not scrolled.
+  requestsList: { shown: LIST_PAGE, newest: null, place: null },
+  recordingsFilter: keptView.recordingsFilter || "",
+  /// The Recordings list as the reader left it: how many rows it draws, and
+  /// `place` as above.
+  recordingsList: { shown: keptView.recordingsShown || LIST_PAGE, place: null },
   recordingPart: "request",
   recordingView: "sections",
   requestSection: "prompt",
   requestFind: "",
+  /// The message list is whole, with what `requestFind` finds only marked.
+  requestWhole: false,
   /// Recording `requestFind` was typed in.
   inspected: null,
   lastProbe: null,
@@ -48,6 +61,34 @@ const state = {
 const root = document.getElementById("app");
 
 class SignedOut extends Error {}
+
+function readKeptView() {
+  try {
+    return JSON.parse(sessionStorage.getItem(VIEW_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+/// Keeps the filters, how much of Recordings is drawn, and the number and hue
+/// each session was given, for a reload of this tab: "s3" has to go on meaning
+/// the same session.
+function keepView() {
+  try {
+    sessionStorage.setItem(VIEW_KEY, JSON.stringify({
+      requestsFilter: state.requestsFilter,
+      errorsOnly: state.errorsOnly,
+      recordingsFilter: state.recordingsFilter,
+      recordingsShown: state.recordingsList.shown,
+      sessionNumbers: [...sessionNumbers],
+      sessionHues: [...sessionHues],
+    }));
+  } catch {
+    // Storage can be off; a reload then starts afresh.
+  }
+}
+
+window.addEventListener("pagehide", keepView);
 
 // ---------------------------------------------------------------- DOM
 
@@ -77,28 +118,57 @@ function replace(el, ...children) {
   append(el, children);
 }
 
-/// Replaces `el`'s content, keeping what the reader did to it: which
-/// `<details>` are open, how far tables and code blocks are scrolled, where
-/// the focus is and where on screen the row they were reading sits.
-/// Elements are matched by their panel and their order within it, rows by
-/// their `data-key`.
+/// Replaces `el`'s content without moving or folding what the reader is
+/// looking at: which `<details>` are open, which clipped texts are shown
+/// whole, how far tables and code blocks are scrolled, where the focus is and
+/// where on screen the row or message they were reading sits. Every redraw a
+/// poll causes goes through here. Elements are matched by their panel and
+/// their order within it, rows by their `data-key`.
 function rerender(el, ...children) {
   const saved = new Map();
-  walkViewState(el, (key, node, kind) => {
-    saved.set(key, kind === "open" ? node.open : [node.scrollLeft, node.scrollTop]);
-  });
+  walkViewState(el, (key, node, kind) => { saved.set(key, VIEW_STATE[kind].read(node)); });
   const focus = focusPlace(el);
-  const anchor = anchorRow(el);
+  // What is not on the page yet moves nothing on it.
+  if (el.isConnected) keepReading(el);
+  // Measuring the new content lays it out, and a page shorter for a moment
+  // would have its scroll cut to what is there: what a `<details>` or a chart
+  // fills in follows only later.
+  el.style.minHeight = `${el.offsetHeight}px`;
   replace(el, ...children);
-  walkViewState(el, (key, node, kind) => {
-    if (!saved.has(key)) return;
-    const value = saved.get(key);
-    if (kind === "open") node.open = value;
-    else [node.scrollLeft, node.scrollTop] = value;
+  walkViewState(el, (key, node, kind, first) => {
+    const known = saved.has(key) ? key : first;
+    if (saved.has(known)) VIEW_STATE[kind].restore(node, saved.get(known));
   });
   if (focus) restoreFocus(el, focus);
-  const row = anchor && keyed(el, anchor.key);
-  if (row) window.scrollBy(0, row.getBoundingClientRect().top - anchor.top);
+  if (!el.isConnected) {
+    el.style.minHeight = "";
+    return;
+  }
+  holdPlace(reading.place);
+  reading.y = window.scrollY;
+}
+
+/// The place held through this frame's redraws, what they redrew and where
+/// they left the window; null between frames.
+let reading = null;
+
+/// Has `el`, about to be redrawn, let go of its held height at the next frame,
+/// with every other one redrawn until then.
+function keepReading(el) {
+  if (!reading) {
+    reading = { drawn: new Set() };
+    requestAnimationFrame(() => {
+      const { drawn, place, y } = reading;
+      reading = null;
+      // Read first: a page that gets shorter has its scroll cut.
+      const scrolled = window.scrollY !== y;
+      for (const el of drawn) el.style.minHeight = "";
+      if (!scrolled) holdPlace(place);
+    });
+  }
+  // The first redraw's place holds for the others, unless the reader scrolled.
+  if (window.scrollY !== reading.y) reading.place = readingPlace();
+  reading.drawn.add(el);
 }
 
 const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
@@ -127,30 +197,153 @@ function restoreFocus(el, { key, index }) {
   node?.focus({ preventScroll: true });
 }
 
-/// The first keyed row on screen, for a reader scrolled down the page: rows a
-/// redraw adds above it would otherwise move it from under the pointer. At
-/// the top of the page the reader sees new rows arrive instead.
-function anchorRow(el) {
-  if (window.scrollY === 0) return null;
-  for (const row of el.querySelectorAll("[data-key]")) {
+/// What a reader scrolled down the page is looking at: the rows and messages
+/// on screen with where each sits, and the scroll position for when none of
+/// them survives the redraw. Those nearest the line a reader's eyes rest on
+/// come first. After all of those come one that holds others or heads them, as
+/// a bar does, since rows added at its top move what it holds, and a request in
+/// flight, which goes to the list once it ends. Null at the top of a page with nothing
+/// open, where the reader sees new rows arrive instead. What a panel that
+/// scrolls beside the page holds is measured from the panel, and only once the
+/// reader has scrolled it.
+function readingPlace() {
+  if (window.scrollY === 0 && !state.arg) return null;
+  const line = window.innerHeight / 3;
+  const marks = [];
+  const beside = document.querySelector("#view .detail");
+  const panel = beside && getComputedStyle(beside).position === "sticky" ? beside : null;
+  for (const node of document.querySelectorAll(PLACES)) {
     // A hidden row measures at the top of the viewport, wherever it sits.
-    const { top, height } = row.getBoundingClientRect();
-    if (height && top >= 0) return { key: row.dataset.key, top };
+    const { top, bottom, height } = node.getBoundingClientRect();
+    if (!height || bottom <= 0 || top >= window.innerHeight) continue;
+    const within = panel?.contains(node) ? panel : null;
+    if (within && !within.scrollTop) continue;
+    const find = placeSelector(node);
+    // A name two of them share says nothing of where either went.
+    if (document.querySelectorAll(find).length > 1) continue;
+    marks.push({
+      node, find, within,
+      top: top - edge(within),
+      outer: node.matches(".daybar, .turnbar, .strip tr") || node.querySelector(PLACES) !== null,
+      away: Math.max(top - line, line - bottom, 0),
+    });
   }
-  return null;
+  // Reversed, for the innermost of those around the line.
+  marks.reverse().sort((a, b) => a.outer - b.outer || a.away - b.away);
+  return { marks, y: window.scrollY };
 }
 
-function walkViewState(el, visit) {
-  const counts = new Map();
-  const keyOf = (node, kind) => {
-    const section = node.closest("section.panel");
-    const prefix = `${section && el.contains(section) ? section.dataset.key : ""}|${kind}`;
-    const index = counts.get(prefix) || 0;
-    counts.set(prefix, index + 1);
-    return `${prefix}|${index}`;
+/// Notes in `list.place`, as the reader scrolls, which row of `box` is at the
+/// top of the window and where: once they are on another tab, the list and its
+/// place in the window are gone. A list that is hidden keeps the place it had.
+function keepPlace(box, list) {
+  const note = () => {
+    if (!box.isConnected) {
+      window.removeEventListener("scroll", note);
+      return;
+    }
+    if (!box.offsetHeight) return;
+    const top = (row) => row.getBoundingClientRect().top;
+    const row = window.scrollY > 0 && [...box.querySelectorAll("[data-key]")].find((row) => top(row) >= 0);
+    list.place = row ? { key: row.dataset.key, top: top(row) } : null;
   };
-  el.querySelectorAll("details").forEach((node) => visit(keyOf(node, "open"), node, "open"));
-  el.querySelectorAll(".table-wrap, pre").forEach((node) => visit(keyOf(node, "scroll"), node, "scroll"));
+  window.addEventListener("scroll", note, { passive: true });
+}
+
+/// Puts the row a [`keepPlace`] note names back where it was in the window.
+function resumePlace(box, place) {
+  const row = place && keyed(box, place.key);
+  if (row) window.scrollBy(0, row.getBoundingClientRect().top - place.top);
+}
+
+const PLACES = "#view [data-key], #view [data-message]";
+
+function placeSelector(node) {
+  const name = node.dataset.key === undefined ? "message" : "key";
+  return `#view [data-${name}="${CSS.escape(node.dataset[name])}"]`;
+}
+
+/// What a mark's place is measured from: the panel it is in, or the window.
+function edge(within) {
+  return within ? within.getBoundingClientRect().top : 0;
+}
+
+function holdPlace(place) {
+  if (!place) return;
+  const held = new Set();
+  for (const { node, top, find, within } of place.marks) {
+    if (held.has(within)) continue;
+    const now = node.isConnected ? node : document.querySelector(find);
+    if (!now || !now.getBoundingClientRect().height) continue;
+    (within || window).scrollBy(0, now.getBoundingClientRect().top - edge(within) - top);
+    held.add(within);
+  }
+  if (!held.has(null)) window.scrollTo(0, place.y);
+}
+
+/// What `rerender` carries over, by kind: the elements it is read from, and
+/// how it is read and put back.
+const VIEW_STATE = {
+  // Set open, a `<details>` built on demand has its content only once its
+  // `toggle` listener has run, and what is inside is carried over next.
+  open: {
+    select: "details",
+    read: (node) => node.open,
+    restore: (node, open) => {
+      if (node.open === open) return;
+      node.open = open;
+      node.dispatchEvent(new Event("toggle"));
+    },
+  },
+  whole: {
+    select: "[data-cap]",
+    read: (node) => !node.querySelector("[data-expand]"),
+    restore: (node, whole) => { if (whole) node.querySelector("[data-expand]")?.click(); },
+  },
+  scroll: {
+    select: ".table-wrap, pre",
+    read: (node) => [node.scrollLeft, node.scrollTop],
+    restore: (node, [left, top]) => {
+      if (left || top) [node.scrollLeft, node.scrollTop] = [left, top];
+    },
+  },
+};
+
+/// Calls `visit(key, node, kind, first)` for all of `el`'s view state. Boxes
+/// are counted by panel and by tool call. `first` is the call's first box for a
+/// clipped text: a call's input is one text while it streams and one for each
+/// field once it is whole.
+function walkViewState(el, visit) {
+  for (const [kind, { select }] of Object.entries(VIEW_STATE)) {
+    const counts = new Map();
+    // One at a time, not a list read ahead: opening one can add more after it.
+    for (let node = nextMatch(el, null, select); node; node = nextMatch(el, node, select)) {
+      const within = (selector, name) => {
+        const holder = node.closest(selector);
+        return holder && el.contains(holder) ? holder.dataset[name] : "";
+      };
+      const call = within("[data-call]", "call");
+      const prefix = `${within("section.panel", "key")}|${call}|${kind}`;
+      const index = counts.get(prefix) || 0;
+      counts.set(prefix, index + 1);
+      visit(`${prefix}|${index}`, node, kind, call && kind === "whole" ? `${prefix}|0` : null);
+    }
+  }
+}
+
+/// The match for `select` after `node` in document order within `el`, but for
+/// what a closed `<details>` holds: one that was open once keeps its content,
+/// and the redrawn one has none to count the matches by.
+function nextMatch(el, node, select) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+  if (node) walker.currentNode = node;
+  while (walker.nextNode()) {
+    const found = walker.currentNode;
+    if (!found.matches(select)) continue;
+    const closed = found.parentElement.closest("details:not([open])");
+    if (!closed || !el.contains(closed)) return found;
+  }
+  return null;
 }
 
 /// The router's clock, from the `now` its answers carry.
@@ -184,7 +377,10 @@ function tickOne(el) {
 }
 
 function tick() {
-  document.querySelectorAll(".tick").forEach(tickOne);
+  // An age tells of the last reading. While none is made, only the header's own
+  // goes on.
+  const held = holdForSelection();
+  document.querySelectorAll(held ? ".top-meta .tick" : ".tick").forEach(tickOne);
 }
 
 function table(headers, rows, options = {}) {
@@ -253,7 +449,7 @@ function tag(text) {
 /// list are opposite on the wheel so two fresh sessions do not look alike.
 const SESSION_HUES = [252, 70, 288, 178, 324, 102];
 
-const sessionHues = new Map();
+const sessionHues = new Map(keptView.sessionHues);
 
 function hueGap(a, b) {
   const d = Math.abs(a - b) % 360;
@@ -281,7 +477,7 @@ function sessionHue(id) {
   return best;
 }
 
-const sessionNumbers = new Map();
+const sessionNumbers = new Map(keptView.sessionNumbers);
 
 /// Sessions counted in the order the console first draws one. A colour cannot
 /// be said out loud and the palette wraps around; the number is what tells
@@ -297,11 +493,24 @@ function sessionNumber(id) {
 /// The first cell of a row carries the session as a coloured rail down its
 /// left edge. `previous` is the session of the row above, so a run of rows in
 /// one session draws as one unbroken bar, notched where the run starts. Hue is
-/// a class, not an inline style: the page CSP forbids the latter.
-function railCell(session, previous) {
-  if (!session) return { class: "nowrap rail" };
+/// a class, not an inline style: the page CSP forbids the latter. `also` is
+/// what else the cell is.
+function railCell(session, previous, also = "nowrap") {
+  if (!session) return { class: `${also} rail` };
   const start = session === previous ? "" : " rail-start";
-  return { class: `nowrap rail hue-${sessionHue(session)}${start}`, "data-session": session };
+  return { class: `${also} rail hue-${sessionHue(session)}${start}`, "data-session": session };
+}
+
+/// Whether a list's filter lets a record through. `needle` is trimmed and in
+/// lower case, and an empty one lets everything through. "s3" is the session
+/// drawn as s3, and a bare three-digit number is the status and nothing else;
+/// any other text is looked for in `fields`, the session's id and the status.
+function matchesFilter(needle, { session, status }, fields) {
+  if (!needle) return true;
+  if (/^s\d+$/.test(needle)) return sessionNumbers.get(session) === Number(needle.slice(1));
+  if (/^\d{3}$/.test(needle)) return String(status) === needle;
+  return [...fields, session, status]
+    .some((field) => field !== null && field !== undefined && String(field).toLowerCase().includes(needle));
 }
 
 /// The session's number, among the small print under the row's time. The rail
@@ -415,11 +624,10 @@ const fmt = {
   ms: (ms) => {
     if (ms === null || ms === undefined) return "–";
     if (ms < 1000) return `${ms} ms`;
-    // A unit is chosen by the value as it prints, so rounding never shows "10.00 s" or "1m 60s".
+    // A unit is chosen by the value as it prints, so rounding never shows "10.00 s" or "1024.0 KB".
     if (ms < 9995) return `${(ms / 1000).toFixed(2)} s`;
     if (ms < 59950) return `${(ms / 1000).toFixed(1)} s`;
-    const s = Math.round(ms / 1000);
-    return `${Math.floor(s / 60)}m ${s % 60}s`;
+    return fmt.seconds(Math.round(ms / 1000));
   },
   seconds: (s) => {
     if (s === null || s === undefined) return "–";
@@ -432,7 +640,7 @@ const fmt = {
   bytes: (b) => {
     if (b === null || b === undefined) return "–";
     if (b < 1024) return `${b} B`;
-    if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+    if (b / 1024 < 1023.95) return `${(b / 1024).toFixed(1)} KB`;
     return `${(b / 1048576).toFixed(1)} MB`;
   },
   pct: (r) => (r === null || r === undefined ? "–" : `${(r * 100).toFixed(1)}%`),
@@ -466,6 +674,12 @@ function outcomeLabel(view) {
 function outcomeBadge(view) {
   const label = outcomeLabel(view);
   return badge(label, { "in flight": "info", complete: "ok", "client left": "warn", "asked to resend": "" }[label] ?? "err");
+}
+
+/// An error as a list shows it, without the type the badge beside it stands
+/// for.
+function briefError(error) {
+  return error.replace(/^\w+_error: /, "");
 }
 
 /// The status of an exchange, coloured unless the router asked the client to
@@ -623,20 +837,26 @@ function polled(target, load, before = target) {
       await load();
       if (at !== generation) return;
       fresh = serverNow();
-      notice?.remove();
-      notice = null;
+      if (notice) {
+        const place = readingPlace();
+        notice.remove();
+        notice = null;
+        holdPlace(place);
+      }
     } catch (error) {
       if (error instanceof SignedOut || at !== generation) return;
       if (fresh === null) {
         replace(target, banner(`Could not load: ${error.message}`));
         return;
       }
+      const place = readingPlace();
       if (!notice) {
         notice = h("div", { class: "banner warn", role: "status" });
         before.parentNode.insertBefore(notice, before);
       }
       replace(notice, "Showing the last reading from ", rel(new Date(fresh).toISOString()),
         `. The refresh failed: ${error.message}`);
+      holdPlace(place);
     } finally {
       if (at === generation) target.removeAttribute("aria-busy");
     }
@@ -672,8 +892,7 @@ function polled(target, load, before = target) {
 /// Runs `task` every `ms` while the page is shown. A tick waits while the
 /// reader has text selected in the view: a redraw would take the selection
 /// away, and the first tick after it is released catches up. `hold: false`
-/// is for the header and the ticking ages, which go on saying how old the
-/// reading is meanwhile.
+/// is for the header and for the ages, which hold by themselves.
 function every(ms, task, { hold = true } = {}) {
   const id = setInterval(() => {
     if (!document.hidden && !(hold && selecting())) task();
@@ -684,9 +903,21 @@ function every(ms, task, { hold = true } = {}) {
 function selecting() {
   const selection = document.getSelection();
   const view = document.getElementById("view");
-  return Boolean(view && selection && !selection.isCollapsed && selection.rangeCount
+  // A double click beside a text selects a line break alone, which shows
+  // nowhere. A selection in a text field is collapsed here and survives a
+  // redraw.
+  return Boolean(view && selection && !selection.isCollapsed && selection.toString().trim()
     && view.contains(selection.getRangeAt(0).commonAncestorContainer));
 }
+
+/// Whether a selection holds the refreshes, said where the reading's age stands.
+/// Also asked every second: a selection its redraw took away fires no event.
+function holdForSelection() {
+  const held = selecting();
+  header.meta?.classList.toggle("holding", held);
+  return held;
+}
+document.addEventListener("selectionchange", holdForSelection);
 
 function clearTimers() {
   state.timers.forEach(clearInterval);
@@ -782,6 +1013,9 @@ async function renderShell() {
     focusTabAfterRoute = true;
     go(TABS[next][0]);
   });
+  // What the page scrolls to must land below the header, which wraps into
+  // more lines as the window narrows.
+  new ResizeObserver(() => document.documentElement.style.setProperty("--header-h", `${top.offsetHeight}px`)).observe(top);
   const main = h("main", { id: "view", role: "tabpanel" });
   root.replaceChildren(top, main);
   // Tabs read the model list from the first status, so it comes first.
@@ -797,12 +1031,15 @@ async function refreshHeader() {
     header.pill = healthPill(status.health);
     replace(header.meta,
       header.pill,
-      // Every tab refreshes itself; this says whether what is on screen is
-      // still being fed, which nothing did.
-      h("span", null, "read ", rel(new Date(serverNow()).toISOString())),
       h("span", null, status.version),
       h("span", null, "up ", since(status.started_at, "uptime")),
-      h("span", null, status.listen));
+      h("span", null, status.listen),
+      // Every tab refreshes itself; this says whether what is on screen is
+      // still being fed, which nothing did. Last, since the shorter of the two
+      // leaves the longer one's room free.
+      h("span", { class: "reading" },
+        h("span", { class: "read" }, "read ", rel(new Date(serverNow()).toISOString())),
+        h("span", { class: "paused" }, "paused: text selected")));
   } catch (error) {
     if (error instanceof SignedOut) return;
     // What was read last stays, its age still counting; only the pill says
@@ -1141,7 +1378,7 @@ function aliasesSnippet(status) {
 // ---------------------------------------------------------------- requests
 
 function requests(view, selected) {
-  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, model, effort, backend, id, session, status or outcome", value: state.requestsFilter });
+  const filter = h("input", { type: "text", placeholder: "Filter by session (s3), status (503), prompt, tool, error, model, backend, effort or id", value: state.requestsFilter });
   const narrowTo = (session) => {
     filter.value = session;
     state.requestsFilter = session;
@@ -1154,21 +1391,30 @@ function requests(view, selected) {
   const detail = h("aside", { class: "detail" });
   const master = h("div", { class: "master" });
   let data = null;
-  /// Rows the table draws, kept across the two-second poll so a refresh does
-  /// not fold back what the reader asked to see.
-  let shown = LIST_PAGE;
+  /// Outlives this view, so that coming back to the tab finds what was shown.
+  const list = state.requestsList;
+  /// Where the reader left the list, until the first reading is drawn.
+  let resume = list.place;
+  /// What Newer and Older lead to, and the buttons of the panel last drawn.
+  let neighbours = { through: "" };
+  let steps = [];
 
   /// What the filter and "Errors only" let through.
   const matcher = () => {
     const needle = filter.value.trim().toLowerCase();
     return (v) => {
       if (errorsOnly.checked && v.outcome !== "error") return false;
-      if (!needle) return true;
-      return [v.id, v.requested_model, v.model, v.backend, v.upstream_model, v.status, v.peer, v.session, v.effort, v.prompt, v.step,
-        v.source, outcomeLabel(v), v.error]
-        .some((field) => field !== null && field !== undefined && String(field).toLowerCase().includes(needle));
+      return matchesFilter(needle, v, [v.id, v.requested_model, v.model, v.backend, v.upstream_model, v.peer, v.effort, v.prompt, v.step,
+        v.source, outcomeLabel(v), v.error]);
     };
   };
+
+  const rowProps = (v) => ({
+    class: `clickable ${v.id === selected ? "selected" : ""}`,
+    "data-key": v.id,
+    "aria-label": rowLabel(v),
+    "aria-current": v.id === selected ? "true" : null,
+  });
 
   const drawFlight = () => {
     if (!data) return;
@@ -1177,24 +1423,26 @@ function requests(view, selected) {
     // row is a third of the first screen spent saying so.
     rerender(inFlight, running.length
       ? table(
-        ["Started", "Model", "Backend / upstream", "Status", "Elapsed", "First byte", ["Bytes", "num"]],
+        ["Started", ["Elapsed", "num"], ["Last byte", "num"], "Status", "Model", ["First token", "num"], ["Bytes", "num"]],
         running.map((v, i) =>
-          openRow({ class: "clickable", "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
-            h("td", railCell(v.session, running[i - 1] && running[i - 1].session),
+          openRow(rowProps(v), () => go("requests", v.id),
+            h("td", railCell(v.session, running[i - 1] && running[i - 1].session, "flex"),
               fmt.clock(v.received_at),
-              h("div", { class: "sub mono" }, v.id, v.session ? [" · ", sessionMark(v.session, narrowTo)] : null)),
-            h("td", { class: "mono wrap-anywhere" }, modelCell(v)),
-            h("td", { class: "wrap-anywhere" }, v.backend || "–", h("div", { class: "sub mono" }, v.upstream_model || "")),
-            h("td", null, statusBadge(v.status)),
+              v.session ? h("span", { class: "sub" }, " · ", sessionMark(v.session, narrowTo)) : null,
+              h("div", { class: "sub clamp", title: sends(v) }, sends(v))),
             h("td", { class: "num" }, since(v.received_at, "ms")),
-            h("td", { class: "num" }, v.ttfb_ms === null ? h("span", { class: "muted" }, "waiting") : fmt.ms(v.ttfb_ms)),
+            // An age that keeps growing is what a stalled stream looks like.
+            h("td", { class: "num" }, v.last_byte_at ? rel(v.last_byte_at) : h("span", { class: "muted" }, "waiting")),
+            h("td", null, statusBadge(v.status)),
+            h("td", { class: "mono model flex" }, modelCell(v), backendLine(v), pathNote(v)),
+            h("td", { class: "num" }, fmt.ms(v.ttfb_ms)),
             h("td", { class: "num" }, fmt.bytes(v.bytes)))))
       : data.in_flight.length
         ? h("p", { class: "idle" }, badge("in flight", "info"), ` ${fmt.int(data.in_flight.length)} in flight, hidden by the filter.`)
         : h("p", { class: "idle" }, badge("idle", "ok"),
           // One flex item, or the gap splits the sentence around its age.
           h("span", null, "Nothing in flight.",
-            data.recent.length ? [" The last request finished ", rel(data.recent[0].received_at), "."] : null)));
+            data.recent.length ? [" The last request finished ", rel(endOf(data.recent[0])), "."] : null)));
   };
 
   const drawList = () => {
@@ -1202,60 +1450,101 @@ function requests(view, selected) {
     const matches = matcher();
     const filtered = Boolean(filter.value.trim()) || errorsOnly.checked;
     const rows = [];
+    // Beside an open detail the list has two thirds of the width, and the
+    // detail has both numbers.
+    const wide = !selected;
+    const columns = ["Ended", "Result", "Model", wide && ["First token", "num"], ["Duration", "num"], ["Prompt / output", "num"], wide && ["Cache read", "num"]].filter(Boolean);
     let day = null;
     const matching = data.recent.filter(matches);
+    const at = matching.findIndex((v) => v.id === selected);
+    list.shown = Math.max(list.shown, at + 1);
+    // Through the list as filtered, or the whole one when the filter hides
+    // the open request.
+    const whole = at < 0 ? data.recent.findIndex((v) => v.id === selected) : -1;
+    neighbours = whole < 0
+      ? { newer: matching[at - 1], older: matching[at + 1], through: filtered ? " (filtered)" : "" }
+      : { newer: data.recent[whole - 1], older: data.recent[whole + 1], through: "" };
+    aimSteps();
     let above = null;
-    for (const run of turnRuns(matching.slice(0, shown))) {
+    let room = list.shown;
+    // Cut into turns before it is cut to length, so that a turn the end of
+    // the list runs through still counts all its requests.
+    for (const run of turnRuns(matching)) {
+      if (room <= 0) break;
       const head = run[0];
       // A clock alone is ambiguous once the router has run past midnight, and
       // a date on every row is the same date seventeen times.
-      const at = new Date(head.received_at).toDateString();
-      if (at !== day) {
-        day = at;
+      const date = new Date(endOf(head)).toDateString();
+      if (date !== day) {
+        day = date;
         // `above` is left alone: a day bar between two rows of one session is
         // not a break in the session.
-        rows.push(h("tr", { class: "daybar" }, h("td", { colspan: 9 }, dayLabel(head.received_at))));
+        rows.push(h("tr", { class: "daybar", "data-key": `day:${date}` }, h("td", { colspan: columns.length }, dayLabel(endOf(head)))));
       }
       const barred = hasTurn(head);
       if (barred) {
-        rows.push(turnBar(run, above && above.session, narrowTo));
+        rows.push(turnBar(run, above && above.session, columns.length, narrowTo));
         above = head;
       }
-      for (const v of run) {
+      for (const v of run.slice(0, room)) {
         const effort = v.effort && (!barred || v.effort !== head.effort) ? h("span", { class: "muted" }, ` · ${v.effort}`) : null;
-        rows.push(openRow({ class: `clickable ${v.id === selected ? "selected" : ""}`, "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
-          h("td", railCell(v.session, above && above.session),
-            fmt.clock(v.received_at),
+        rows.push(openRow(rowProps(v), () => go("requests", v.id),
+          h("td", railCell(v.session, above && above.session, "flex"),
+            fmt.clock(endOf(v)),
             barred
               ? turnStep(v)
-              : h("div", { class: "sub" }, rel(v.received_at), v.session ? [" · ", sessionMark(v.session, narrowTo)] : null)),
-          h("td", { class: "mono model" }, modelCell(v, effort), pathNote(v),
+              : h("div", { class: "sub" }, rel(endOf(v)), v.session ? [" · ", sessionMark(v.session, narrowTo)] : null)),
+          h("td", { class: "flex result" }, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null, " ", outcomeBadge(v),
+            v.hint_count ? [" ", badge(`${v.hint_count} hint`, "warn")] : null,
+            // The detail has the error with its type.
+            v.error ? h("div", { class: "sub clamp", title: v.error }, briefError(v.error)) : null),
+          h("td", { class: "mono model flex" }, modelCell(v, effort), backendLine(v), pathNote(v),
             v.source === "console" ? h("div", null, kindBadge("console")) : null),
-          h("td", { class: "wrap-anywhere" }, v.backend || "–", h("div", { class: "sub mono" }, v.upstream_model || "")),
-          h("td", null, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null),
-          h("td", { class: "num" }, fmt.ms(v.ttfb_ms)),
+          wide ? h("td", { class: "num" }, fmt.ms(v.ttfb_ms)) : null,
           h("td", { class: "num" }, fmt.ms(v.duration_ms)),
-          h("td", { class: "num" }, v.usage ? `${fmt.int(v.usage.input)} / ${fmt.int(v.usage.output)}` : "–",
+          h("td", { class: "num" }, v.usage ? `${fmt.int(promptTokens(v.usage))} / ${fmt.int(v.usage.output)}` : "–",
             v.output_tokens_per_second ? h("div", { class: "sub" }, fmt.rate(v.output_tokens_per_second)) : null),
-          h("td", { class: "num" }, v.usage && cacheKnown(v.usage) ? fmt.int(v.usage.cache_read) : "–",
-            cacheShare(v.usage) ? h("div", { class: "sub" }, cacheShare(v.usage)) : null),
-          h("td", null, outcomeBadge(v),
-            v.error ? h("div", { class: "sub one-line", title: v.error }, v.error) : null,
-            v.hint_count ? h("div", null, badge(`${v.hint_count} hint`, "warn")) : null)));
+          wide ? h("td", { class: "num" }, v.usage && cacheKnown(v.usage) ? fmt.int(v.usage.cache_read) : "–",
+            cacheShare(v.usage) ? h("div", { class: "sub" }, cacheShare(v.usage)) : null) : null));
         above = v;
       }
+      room -= run.length;
     }
-    const hidden = matching.length - Math.min(shown, matching.length);
+    const hidden = matching.length - Math.min(list.shown, matching.length);
     const more = h("button", { type: "button", class: "small", "data-key": "more" },
       `Show ${fmt.int(Math.min(LIST_PAGE, hidden))} more of ${fmt.int(hidden)} not shown`);
-    more.addEventListener("click", () => { shown += LIST_PAGE; draw(); });
+    more.addEventListener("click", () => {
+      const drawn = recent.querySelectorAll("tr.clickable").length;
+      list.shown += LIST_PAGE;
+      draw();
+      // Where the button was, not after the rows it brought.
+      recent.querySelectorAll("tr.clickable")[drawn]?.focus({ preventScroll: true });
+    });
     rerender(recent,
       filtered && data.recent.length ? h("p", { class: "note" }, `${fmt.int(matching.length)} of ${fmt.int(data.recent.length)} finished request(s) match.`) : null,
-      table(
-        ["Time", "Model", "Backend / upstream", "Status", ["First byte", "num"], ["Duration", "num"], ["Tokens in / out, speed", "num"], ["Cache read", "num"], "Outcome"],
-        rows,
+      table(columns, rows,
         { empty: filtered ? "No finished request matches." : "No finished request since the router started." }),
       hidden ? h("p", { class: "note" }, more) : null);
+  };
+
+  /// Has the buttons lead to the neighbours the list last drawn gives.
+  const aimSteps = () => {
+    const { newer, older, through } = neighbours;
+    for (const [i, [label, to]] of [["Newer", newer], ["Older", older]].entries()) {
+      if (!steps[i]) continue;
+      steps[i].textContent = label + through;
+      steps[i].disabled = !to;
+      steps[i].title = to ? rowLabel(to) : "";
+      steps[i].onclick = () => go("requests", to.id);
+    }
+  };
+
+  /// Fresh buttons for a panel about to be drawn. Those of the panel it takes
+  /// the place of stay in it, where a redraw looks for the focus.
+  const drawSteps = () => {
+    steps = [0, 1].map(() => h("button", { type: "button", class: "small" }));
+    aimSteps();
+    return steps;
   };
 
   const draw = () => {
@@ -1264,11 +1553,11 @@ function requests(view, selected) {
   };
 
   /// Whether the open request's last read failed for a reason another read
-  /// can mend; one the router no longer holds (404) is not asked for again.
+  /// can mend; one the router no longer holds is not asked for again.
   let detailMissed = false;
-  const readDetail = async (id, scroll) => {
-    const error = await showRequest(detail, id, scroll);
-    if (id === selected) detailMissed = Boolean(error) && error.status !== 404;
+  const readDetail = async (id, opening) => {
+    const error = await showRequest(detail, id, { opening, steps: drawSteps, wanted: () => id === selected && detail.isConnected });
+    if (id === selected) detailMissed = Boolean(error);
   };
 
   // Elapsed times tick in the page; only real changes redraw. A stream in
@@ -1285,6 +1574,9 @@ function requests(view, selected) {
       throw error;
     }
     noteServerTime(fresh.now);
+    // An answer that lands after the reader left the tab scrolls nothing and
+    // leaves the list as it was left.
+    if (!recent.isConnected) return;
     const flight = JSON.stringify(fresh.in_flight.map(({ elapsed_ms, ...rest }) => rest));
     const recentNow = JSON.stringify(fresh.recent);
     // An exchange still running keeps changing, so its detail is read again
@@ -1292,8 +1584,14 @@ function requests(view, selected) {
     // does not change again, and is read again only after a read that failed.
     if (selected && (detailMissed || (data && data.in_flight.some((v) => v.id === selected)))) readDetail(selected, false);
     if (recentNow !== drawnRecent) {
+      // What a reader is looking at stays drawn when others come in above it.
+      const arrived = fresh.recent.slice(0, Math.max(0, fresh.recent.findIndex((v) => v.id === list.newest)));
+      if (selected || resume || window.scrollY > 0) list.shown += arrived.filter(matcher()).length;
+      list.newest = fresh.recent.length ? fresh.recent[0].id : null;
+      const first = !data;
       data = fresh;
       draw();
+      if (first) settle();
     } else if (flight !== drawnFlight) {
       data = fresh;
       drawFlight();
@@ -1301,25 +1599,54 @@ function requests(view, selected) {
     drawnFlight = flight;
     drawnRecent = recentNow;
   };
-  filter.addEventListener("input", () => { state.requestsFilter = filter.value; shown = LIST_PAGE; draw(); });
-  errorsOnly.addEventListener("change", () => { state.errorsOnly = errorsOnly.checked; shown = LIST_PAGE; draw(); });
+  filter.addEventListener("input", () => { state.requestsFilter = filter.value; draw(); });
+  errorsOnly.addEventListener("change", () => { state.errorsOnly = errorsOnly.checked; draw(); });
 
   replace(master,
-    panel("Recent", h("span", { class: "muted" }, "newest first; kept in memory until restart"),
+    panel("Recent", h("span", { class: "muted" }, "last ended first; kept in memory until restart"),
       h("div", { class: "controls" }, clearable(filter), h("label", null, errorsOnly, " Errors only")),
       recent),
     detail);
   view.append(inFlight, master);
 
-  /// Opens `id` beside the list, or closes what is open for null. The list
-  /// stays where it is: a detail drawn above it sent every click back to the
-  /// top of the page.
+  /// Whether the detail is below the list, as on a narrow window.
+  const stacked = () => getComputedStyle(detail).position === "static";
+
+  /// Puts a list the reader comes back to where they left it, the open
+  /// request on screen.
+  const settle = () => {
+    resumePlace(recent, resume);
+    resume = null;
+    if (!selected) return;
+    if (stacked()) {
+      if (detail.hasChildNodes()) reveal(detail);
+      return;
+    }
+    const row = keyed(view, selected);
+    if (row && !onScreen(row.getBoundingClientRect())) row.scrollIntoView({ block: "center" });
+  };
+
+  keepPlace(recent, list);
+
+  /// Opens `id` beside the list, or closes what is open for null. The row
+  /// opened or closed stays where it is on screen, or is brought there; the
+  /// focus goes back to it from a detail that closes.
   const open = (id) => {
+    const key = id || selected;
+    const before = key && keyed(view, key)?.getBoundingClientRect();
+    const active = document.activeElement;
+    const returning = !id && (active === document.body || detail.contains(active));
     selected = id;
-    draw();
     master.classList.toggle("open", Boolean(id));
+    draw();
     if (id) readDetail(id, true);
     else replace(detail);
+    const row = key && keyed(view, key);
+    if (!row) return;
+    if (before && onScreen(before)) window.scrollBy(0, row.getBoundingClientRect().top - before.top);
+    // Below the list the detail is what is brought on screen, once it is read.
+    else if (!id || !stacked()) row.scrollIntoView({ block: "center" });
+    if (returning) row.focus({ preventScroll: true });
   };
 
   const refresh = polled(recent, load, inFlight);
@@ -1340,14 +1667,29 @@ function dayLabel(at) {
   return date;
 }
 
+/// When the last byte came, unless the answer completed with it: a stream that
+/// stood still before its client left or a timeout ended it.
+function lastByte(v) {
+  if (!v.outcome) return [", last byte ", rel(v.last_byte_at)];
+  const still = new Date(endOf(v)) - new Date(v.last_byte_at);
+  return v.outcome !== "complete" && still >= 1000 ? `, last byte ${fmt.ms(still)} before the end` : null;
+}
+
+/// The whole prompt: what the backend read anew, from its cache, and into it.
+/// Null for a backend that reported none of them.
+function promptTokens(usage) {
+  if (usage.input === null && !cacheKnown(usage)) return null;
+  return usage.input + usage.cache_read + usage.cache_creation;
+}
+
 /// How much of the prompt the backend read from its cache, which is the
 /// number the raw count is usually being compared against. A backend that
 /// said nothing about caching gets no number: it is not a backend that
 /// cached nothing, and saying 0% would be an answer it never gave.
 function cacheShare(usage) {
   if (!usage) return null;
-  if (!cacheKnown(usage)) return h("span", { class: "faint", title: "The backend reported no cache counters" }, "not reported");
-  const prompt = usage.input + usage.cache_read + usage.cache_creation;
+  if (!cacheKnown(usage)) return h("span", { class: "faint", title: "The backend reported no cache counters, as LiteLLM does when nothing was read from the cache" }, "not reported");
+  const prompt = promptTokens(usage);
   return prompt ? fmt.pct(usage.cache_read / prompt) : null;
 }
 
@@ -1357,22 +1699,43 @@ function cacheKnown(usage) {
   return Boolean(usage.cache_reported || usage.cache_read > 0 || usage.cache_creation > 0);
 }
 
+/// Where the request went, under the name it was asked for by.
+function backendLine(v) {
+  if (!v.backend) return null;
+  const line = `${v.backend} · ${v.upstream_model}`;
+  return h("div", { class: "sub", title: line }, line);
+}
+
 /// Everything but a Messages request says what it was.
 function pathNote(v) {
   return v.path === "/v1/messages" ? null : h("div", { class: "sub" }, v.path);
 }
 
-/// What a screen reader hears in place of the rail's colour.
+/// What a screen reader hears for a row: what tells it from the others first,
+/// and last the session, whose rail is a colour.
 function rowLabel(v) {
-  return v.session ? `Request ${v.id}, session ${sessionNumber(v.session)}` : `Request ${v.id}`;
+  return [outcomeLabel(v), v.status, v.requested_model, sends(v), v.session && `session ${sessionNumber(v.session)}`]
+    .filter(Boolean).join(", ");
 }
 
-/// `after` follows the name the client sent, on its line.
+/// `after` follows the name the client sent, on its line. A recording does not
+/// say how the name `matched`.
 function modelCell(v, after = null) {
   if (!v.requested_model) return "–";
   if (!v.model) return [v.requested_model, after, h("div", { class: "sub" }, "no route")];
   if (v.model === v.requested_model) return [v.model, after];
-  return [v.requested_model, after, h("div", { class: "sub" }, `→ ${v.model} (${v.matched})`)];
+  return [v.requested_model, after, h("div", { class: "sub" }, `→ ${v.model}${v.matched ? ` (${v.matched})` : ""}`)];
+}
+
+/// When a finished request ended, which is what the list is ordered by.
+function endOf(v) {
+  return new Date(new Date(v.received_at).getTime() + v.duration_ms).toISOString();
+}
+
+/// What a request is about in one line: what it answers its turn with, or the
+/// prompt or notice that opened it.
+function sends(v) {
+  return (v.answers && v.step) || v.prompt || v.step || "no prompt of its own";
 }
 
 /// Whether a request says which turn it belongs to: a session or a prompt.
@@ -1381,7 +1744,7 @@ function hasTurn(v) {
   return Boolean(v.session || v.prompt);
 }
 
-/// The list, newest first, cut into runs of adjacent rows of one turn: one
+/// The list, last ended first, cut into runs of adjacent rows of one turn: one
 /// session and prompt, every row below the newest answering the one under
 /// it. A turn another session's requests interleave is drawn as several
 /// runs, each under its own bar. `answers` is the router's, by the rule the
@@ -1393,7 +1756,7 @@ function turnRuns(list) {
     const newer = run && run[run.length - 1];
     const carries = newer && hasTurn(v) && hasTurn(newer)
       && newer.answers && v.session === newer.session && v.prompt === newer.prompt
-      && new Date(v.received_at).toDateString() === new Date(newer.received_at).toDateString();
+      && new Date(endOf(v)).toDateString() === new Date(endOf(newer)).toDateString();
     if (carries) run.push(v);
     else runs.push(run = [v]);
   }
@@ -1403,7 +1766,7 @@ function turnRuns(list) {
 /// The row above a run: its session, the prompt of its turn, the effort its
 /// newest request asked for and how many requests the run holds. A turn a
 /// notice opened has no prompt, and the notice stands in for it.
-function turnBar(run, previous, narrowTo) {
+function turnBar(run, previous, columns, narrowTo) {
   const head = run[0];
   const opener = run[run.length - 1];
   const label = head.prompt
@@ -1412,11 +1775,11 @@ function turnBar(run, previous, narrowTo) {
   const facts = [
     head.effort ? `effort ${head.effort}` : null,
     run.length > 1 ? `${run.length} requests` : null,
-    rel(head.received_at),
+    rel(endOf(head)),
   ].filter(Boolean);
   // Keyed by the request that opened the turn, which the run keeps as it grows.
   return h("tr", { class: "turnbar", "data-key": `turn:${opener.id}` },
-    h("td", { ...railCell(head.session, previous), colspan: 9 },
+    h("td", { ...railCell(head.session, previous), colspan: columns },
       h("div", { class: "turn-line" },
         head.session ? sessionMark(head.session, narrowTo) : null,
         label,
@@ -1428,18 +1791,46 @@ function turnBar(run, previous, narrowTo) {
 /// shows, its prompt or the notice that woke the model.
 function turnStep(v) {
   if (!v.answers || !v.step) return h("div", { class: "sub" }, "opens the turn");
-  return h("div", { class: "sub one-line mono step", title: v.step }, v.step);
+  return h("div", { class: "sub mono clamp", title: v.step }, v.step);
 }
 
-async function showRequest(target, id, scroll) {
+/// Draws request `id` in `target`, headed by the buttons `steps` makes for
+/// going to its neighbours.
+/// `opening` brings the panel on screen and the focus to its heading; without
+/// it an open panel is only drawn anew. An answer that is no longer `wanted`,
+/// because the reader went on to another request or tab, is dropped.
+async function showRequest(target, id, { opening, steps, wanted }) {
+  const show = (drawn) => {
+    drawn.querySelector("h2").tabIndex = -1;
+    rerender(target, drawn);
+    if (!opening) return;
+    target.scrollTop = 0;
+    // The line held was one of the request shown before.
+    reading.place = readingPlace();
+    reveal(target);
+    target.querySelector("h2").focus({ preventScroll: true });
+  };
   return guarded(target, async () => {
-    const v = await api(`/api/requests/${encodeURIComponent(id)}`);
     const close = h("button", { type: "button", class: "small", onclick: () => go("requests") }, "Close");
+    let v;
+    try {
+      v = await api(`/api/requests/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if (!wanted()) return;
+      if (error.status !== 404) throw error;
+      show(forgotten(id, close));
+      return;
+    }
+    if (!wanted()) return;
     const recording = v.recording
       ? h("button", { type: "button", class: "small", onclick: () => go("recordings", v.recording) }, "Open recording")
       : null;
     const p = v.params;
-    rerender(target, panel(`Request ${v.id}`, [recording, close],
+    show(panel(`Request ${v.id}`, [steps(), recording, close],
+      h("div", { class: "form-row" }, v.status === null ? null : exchangeStatus(v), outcomeBadge(v)),
+      v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
+      v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
+        h("div", { class: "hint" }, hint.summary, hint.snippet ? snippet(hint.snippet) : null))] : null,
       h("h3", null, "Client"),
       h("dl", { class: "facts" },
         fact("Received", `${fmt.time(v.received_at)} from ${v.peer || "–"}${v.source === "console" ? " (console test)" : ""}`),
@@ -1460,34 +1851,54 @@ async function showRequest(target, id, scroll) {
       h("dl", { class: "facts" },
         fact("Backend", v.backend ? `${v.backend} (${v.kind}), upstream model ${v.upstream_model}` : "–"),
         fact("Status", v.status === null ? "–" : `${v.status}${v.attempts ? ` after ${v.attempts} attempt(s)` : ""}${v.credential_refreshed ? ", one re-sent with a re-acquired credential" : ""}`),
-        fact("Timing", `headers ${fmt.ms(v.latency_ms)}, first byte ${fmt.ms(v.ttfb_ms)}, total ${fmt.ms(v.duration_ms)}`),
+        fact("Timing", [`headers ${fmt.ms(v.latency_ms)}, first token ${fmt.ms(v.ttfb_ms)}, `,
+          v.outcome ? `total ${fmt.ms(v.duration_ms)}` : ["running for ", since(v.received_at, "ms")],
+          v.last_byte_at ? lastByte(v) : null]),
         v.stop_reason ? fact("Stop reason", h("span", { class: "mono" }, v.stop_reason)) : null,
-        fact("Tokens", v.usage ? tokenFacts(v.usage) : "not reported"),
+        fact("Tokens", v.usage ? tokenFacts(v.usage) : v.outcome ? "not reported" : "not read yet"),
         // Measured only on streamed answers that complete.
         v.output_tokens_per_second ? fact("Output speed", fmt.rate(v.output_tokens_per_second)) : null,
-        fact("Body", fmt.bytes(v.bytes)),
-        fact("Outcome", outcomeBadge(v))),
-      v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
-      v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
-        h("div", { class: "hint" }, hint.summary, hint.snippet ? snippet(hint.snippet) : null))] : null,
+        fact("Body", `${fmt.bytes(v.bytes)} sent to the client`)),
       v.error_body ? [h("h3", null, "Upstream error body"), h("pre", null, prettyJson(v.error_body))] : null));
-    if (scroll) reveal(target);
   });
 }
 
+/// The panel for a request the router no longer holds. Its recording, if one
+/// was made, is on disk and outlives it.
+function forgotten(id, close) {
+  const search = () => {
+    state.recordingsFilter = id;
+    go("recordings");
+  };
+  return panel(`Request ${id}`, [close],
+    h("p", null, "The router no longer holds this request: it keeps the last 200 finished ones, until it restarts."),
+    h("p", null, h("button", { type: "button", class: "link", onclick: search }, "Look for its recording")));
+}
+
+function headerBottom() {
+  return document.querySelector("header.top").getBoundingClientRect().bottom;
+}
+
+/// Whether any of a box shows between the sticky header and the window's end.
+function onScreen({ top, bottom }) {
+  return bottom > headerBottom() && top < window.innerHeight;
+}
+
 /// Scrolls the page so `target` starts just below the sticky header, unless
-/// it already starts within the window. `scrollIntoView` does not know the
-/// header, and for a panel taller than the window it lines up the bottom.
+/// it already starts in the upper half of the window. `scrollIntoView` lines
+/// up the bottom of a panel taller than the window.
 function reveal(target) {
-  const header = document.querySelector("header.top").getBoundingClientRect().bottom;
+  const header = headerBottom();
   const top = target.getBoundingClientRect().top;
-  if (top >= header && top < window.innerHeight) return;
+  if (top >= header && top < window.innerHeight / 2) return;
   const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-4")) || 0;
   window.scrollTo({ top: window.scrollY + top - header - gap });
 }
 
 function fact(label, value) {
-  return [h("dt", null, label), h("dd", null, value)];
+  // Keyed for `rerender`: a refresh can add lines above one being read.
+  const key = typeof label === "string" ? `fact:${label}` : null;
+  return [h("dt", { "data-key": key }, label), h("dd", null, value)];
 }
 
 /// A setting the request left out, said so rather than drawn as a dash.
@@ -1498,26 +1909,64 @@ function unset(text = "not set") {
 /// Prompt and output, then where the prompt came from: the prompt is what a
 /// context window holds, which the uncached input alone does not say.
 function tokenFacts(usage) {
-  const prompt = usage.input + usage.cache_read + usage.cache_creation;
+  const prompt = promptTokens(usage);
   return [`prompt ${fmt.int(prompt)}, output ${fmt.int(usage.output)}`,
     h("div", { class: "sub" }, cacheKnown(usage)
       ? `${fmt.int(usage.input)} new · ${fmt.int(usage.cache_read)} read from cache${prompt ? ` (${fmt.pct(usage.cache_read / prompt)})` : ""} · ${fmt.int(usage.cache_creation)} written`
-      : "the backend reported no cache counters")];
+      : "the backend reported no cache counters, as LiteLLM does when nothing was read from the cache")];
 }
 
+/// JSON laid out in lines with every value as it was written, which a parse
+/// and a re-print does not keep: 1.0 becomes 1, a large integer is rounded.
+/// Text that is not JSON is returned as it is.
 function prettyJson(text) {
   try {
-    return JSON.stringify(JSON.parse(text), null, 2);
+    JSON.parse(text);
   } catch {
     return text;
   }
+  const out = [];
+  let depth = 0;
+  let opened = false;
+  const line = () => `\n${"  ".repeat(depth)}`;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (" \n\r\t".includes(c)) continue;
+    if (c === "}" || c === "]") {
+      depth--;
+      out.push(opened ? c : line() + c);
+      opened = false;
+      continue;
+    }
+    if (opened) out.push(line());
+    opened = c === "{" || c === "[";
+    if (opened) {
+      depth++;
+      out.push(c);
+    } else if (c === ",") {
+      out.push(c, line());
+    } else if (c === ":") {
+      out.push(": ");
+    } else {
+      let end = i + 1;
+      if (c === '"') {
+        while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+        end++;
+      } else {
+        while (end < text.length && !", \n\r\t]}".includes(text[end])) end++;
+      }
+      out.push(text.slice(i, end));
+      i = end - 1;
+    }
+  }
+  return out.join("");
 }
 
 // ---------------------------------------------------------------- statistics
 
 function stats(view) {
   const ranges = h("span", { class: "segmented", role: "group", "aria-label": "Range" });
-  const body = h("div");
+  const body = h("div", { "data-key": "statistics" });
   const drawRanges = () => replace(ranges, [["1d", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All kept"]].map(([id, label]) =>
     h("button", {
       type: "button",
@@ -1588,7 +2037,7 @@ function statsContent(data) {
   });
   const dayRows = report.days.map((row) => statsRow(row, h("td", { class: "nowrap mono" }, row.key)));
   const headers = (...first) => [...first, ["Requests", "num"], ["Errors", "num"], ["Retried", "num"], ["Left", "num"],
-    ["First byte p50 / p95", "num"], ["Duration p50 / p95", "num"], ["Input", "num"], ["Output", "num"],
+    ["First token p50 / p95", "num"], ["Duration p50 / p95", "num"], ["Input", "num"], ["Output", "num"],
     ["Cache read", "num"], ["Cache write", "num"], ["Cache hit", "num"], ["Speed", "num"]];
   drawCompare();
   return [
@@ -1613,8 +2062,8 @@ function statsContent(data) {
     h("h3", null, "By day (UTC)"),
     table(headers("Date"), dayRows, { empty: "No request in this range." }),
     h("p", { class: "note" },
-      "Latency percentiles count successful, complete requests only; speed is output tokens over the time after the first byte of streamed answers. ",
-      "A hit rate counts only the requests whose backend reported cache counters at all — vLLM ships with prefix caching on and ",
+      "Latency percentiles count successful, complete requests only; speed is output tokens over the time after the first token of streamed answers. ",
+      "A hit rate counts only what a backend said of its cache: once it has reported cached tokens of a model, a later whole answer without cache counters counts as a miss. vLLM ships with prefix caching on and ",
       h("code", null, "--enable-prompt-tokens-details"), " off, and SGLang with ",
       h("code", null, "--enable-cache-report"), " off, so a silent backend is not one that never hit. Files: ",
       h("code", null, data.dir), "."),
@@ -1678,7 +2127,7 @@ function toggleCompared(report, key) {
 const COMPARE_CHARTS = [
   { title: "Requests", kind: "lines", integer: true, axis: "count", format: "int", of: (row) => row.requests },
   { title: "Error rate", kind: "lines", axis: "pct", format: "pct", of: (row) => (row.requests ? row.errors / row.requests : null) },
-  { title: "Time to first byte", subtitle: "p50", kind: "lines", axis: "ms", format: "ms", of: (row) => row.ttfb_p50_ms },
+  { title: "Time to first token", subtitle: "p50", kind: "lines", axis: "ms", format: "ms", of: (row) => row.ttfb_p50_ms },
   { title: "Output speed", subtitle: "tokens per second of streamed answers", kind: "lines", axis: "rate", format: "rate", of: (row) => row.output_tokens_per_second },
 ];
 
@@ -1751,6 +2200,9 @@ function cellsOf(row, first, errorRate) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PLOT_HEIGHT = 140;
+/// Room above the bars and lines of a chart, and below them for the times.
+const PLOT_ABOVE = 8;
+const PLOT_BELOW = 22;
 const BUCKET_WORDS = { "1h": "hour", "6h": "6 hours", "1d": "day (UTC)" };
 
 /// Charts draw at their card's width, and again when it changes.
@@ -1852,7 +2304,7 @@ function statsCharts(report) {
       ],
     }),
     chart({
-      title: "Time to first byte",
+      title: "Time to first token",
       kind: "lines",
       axis: axisFormat.ms,
       format: fmt.ms,
@@ -1881,6 +2333,8 @@ function chart(spec) {
       h("span", null, h("span", { class: `legend-key ${spec.kind === "lines" ? "line" : ""} bg-${series.cls}` }), series.label)))
     : h("span", { class: "legend" }, spec.subtitle || "");
   const plot = h("div", { class: "plot" });
+  // It is drawn once it has a width; until then the page keeps its length.
+  plot.style.minHeight = `${PLOT_ABOVE + PLOT_HEIGHT + PLOT_BELOW}px`;
   const tip = h("div", { class: "chart-tip", hidden: true, role: "status" });
   const figure = h("figure", { class: "chart" }, h("figcaption", null, h("span", null, spec.title), legend), plot, tip);
   let width = 0;
@@ -1905,10 +2359,9 @@ function drawChart(plot, tip, spec, width) {
   const font = `11px ${getComputedStyle(plot).fontFamily}`;
   const left = Math.ceil(Math.max(...ticks.map((v) => textWidth(spec.axis(v), font)))) + 10;
   const right = 10;
-  const above = 8;
-  const below = 22;
   const plotWidth = Math.max(10, width - left - right);
-  const height = above + PLOT_HEIGHT + below;
+  const above = PLOT_ABOVE;
+  const height = above + PLOT_HEIGHT + PLOT_BELOW;
   const band = plotWidth / n;
   const y = (v) => above + PLOT_HEIGHT - (v / top) * PLOT_HEIGHT;
   const cx = (i) => left + band * i + band / 2;
@@ -2047,7 +2500,7 @@ function drawChart(plot, tip, spec, width) {
 function seriesTable(report) {
   return h("details", { class: "chart-table" },
     h("summary", null, "Chart data as a table"),
-    table(["When", ["Requests", "num"], ["Errors", "num"], ["Prompt", "num"], ["From cache", "num"], ["Output", "num"], ["First byte p50 / p95", "num"], ["Speed", "num"]],
+    table(["When", ["Requests", "num"], ["Errors", "num"], ["Prompt", "num"], ["From cache", "num"], ["Output", "num"], ["First token p50 / p95", "num"], ["Speed", "num"]],
       [...report.series].reverse().map((row) => h("tr", null,
         h("td", { class: "nowrap" }, bucketLabel(row.key, report.bucket, true)),
         h("td", { class: "num" }, fmt.int(row.requests)),
@@ -2423,7 +2876,7 @@ function smokeContent(s) {
     h("dl", { class: "facts" },
       fact("Status", [statusBadge(s.status), " ", h("button", { type: "button", class: "link", onclick: () => go("requests", s.request_id) }, s.request_id)]),
       fact("Route", s.backend ? `${s.model} → ${s.backend} / ${s.upstream_model}${s.stream ? " (stream)" : ""}` : s.model),
-      fact("Timing", `first byte ${fmt.ms(s.ttfb_ms)}, total ${fmt.ms(s.duration_ms)}${s.output_tokens_per_second ? `, ${fmt.rate(s.output_tokens_per_second)}` : ""}`),
+      fact("Timing", `first token ${fmt.ms(s.ttfb_ms)}, total ${fmt.ms(s.duration_ms)}${s.output_tokens_per_second ? `, ${fmt.rate(s.output_tokens_per_second)}` : ""}`),
       fact("Tokens", s.usage ? `input ${fmt.int(s.usage.input)}, output ${fmt.int(s.usage.output)}, cache read ${fmt.int(s.usage.cache_read)}` : "not reported")),
     s.text ? h("div", { class: "answer" }, s.text)
       : s.status < 400 && !s.error

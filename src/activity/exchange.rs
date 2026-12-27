@@ -31,6 +31,34 @@ pub struct Exchange {
     finished: bool,
     on_finish: Option<OnFinish>,
     cut: watch::Receiver<bool>,
+    failure: BodyFailure,
+}
+
+/// Why a streamed body failed, shared by what relays the backend's bytes and
+/// [`Tracked`], which reads what the client gets. The exchange and the recording
+/// both end with it, so that they agree.
+#[derive(Clone, Default)]
+pub struct BodyFailure(Arc<Mutex<Option<String>>>);
+
+impl BodyFailure {
+    /// Reports a failure, and returns the one that was reported first.
+    pub fn report(&self, failure: String) -> String {
+        self.lock().get_or_insert(failure).clone()
+    }
+
+    pub fn get(&self) -> Option<String> {
+        self.lock().clone()
+    }
+
+    /// The client got a whole answer, whatever became of the connection to the
+    /// backend after it.
+    fn clear(&self) {
+        *self.lock() = None;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 impl Exchange {
@@ -48,6 +76,7 @@ impl Exchange {
             finished: false,
             on_finish: None,
             cut,
+            failure: BodyFailure::default(),
         }
     }
 
@@ -55,6 +84,10 @@ impl Exchange {
     /// the request drops unfinished.
     pub fn cut_signal(&self) -> watch::Receiver<bool> {
         self.cut.clone()
+    }
+
+    pub fn failure(&self) -> BodyFailure {
+        self.failure.clone()
     }
 
     /// Runs once with the finished view, after it joined the recent list.
@@ -68,6 +101,11 @@ impl Exchange {
 
     fn elapsed_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
+    }
+
+    /// The request's body arrived whole, whatever it holds.
+    pub fn arrived(&self, bytes: usize) {
+        self.update(|v| v.params.bytes = bytes as u64);
     }
 
     pub fn requested(&self, model: &str, stream: bool, effort: Option<&str>) {
@@ -125,9 +163,11 @@ impl Exchange {
         self.update(|v| v.session = Some(cut(id, 200)));
     }
 
-    /// The request named a model no route serves; tallied.
-    pub fn unrouted(&self, model: &str) {
+    /// The request named a model no route serves; tallied. `hint` is the way
+    /// to have it served.
+    pub fn unrouted(&self, model: &str, hint: Hint) {
         self.activity.names_mut().unknown(model);
+        self.update(|v| v.hints.push(hint));
     }
 
     /// `requested` is what the client named; a [`Match::Default`] is tallied.
@@ -160,6 +200,11 @@ impl Exchange {
         self.update(|v| v.recording = Some(entry));
     }
 
+    /// The backend was given up on after `attempts`.
+    pub fn unreachable(&self, attempts: u32) {
+        self.update(|v| v.attempts = Some(attempts));
+    }
+
     /// Response headers arrived from the backend.
     pub fn responded(
         &self,
@@ -189,6 +234,11 @@ impl Exchange {
         });
     }
 
+    /// The router's own answer to the client is `bytes` long.
+    pub fn answer_size(&self, bytes: u64) {
+        self.update(|v| v.bytes = bytes);
+    }
+
     /// The router answered `status` itself.
     pub fn fail(self, status: u16, error: String) {
         self.answered(status, error, Outcome::Error);
@@ -208,28 +258,38 @@ impl Exchange {
         self.finish(outcome);
     }
 
-    /// The whole body went to the client at once.
-    pub fn finish_body(mut self, status: u16, body: &[u8], content_type: Option<&str>) {
+    /// The whole body went to the client at once. Returns why the exchange
+    /// failed, if it did.
+    pub fn finish_body(
+        mut self,
+        status: u16,
+        body: &[u8],
+        content_type: Option<&str>,
+    ) -> Option<String> {
         let mut scanner = UsageScanner::for_content_type(content_type);
         scanner.feed(body);
+        let answering = scanner.answering();
         let scan = scanner.finish();
-        let failed = status >= 400 || scan.error.is_some();
+        let failure = scan
+            .error
+            .or_else(|| (status >= 400).then(|| cut(&String::from_utf8_lossy(body), 200)))
+            .or(scan.unfinished.map(str::to_owned));
         let ttfb = self.elapsed_ms();
         self.update(|v| {
             v.status = Some(status);
-            v.ttfb_ms = Some(ttfb);
+            v.ttfb_ms = answering.then_some(ttfb);
+            v.last_byte_at = Some(jiff::Timestamp::now());
             v.bytes = body.len() as u64;
             v.usage = scan.usage;
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));
-            v.error = scan
-                .error
-                .or_else(|| failed.then(|| cut(&String::from_utf8_lossy(body), 200)));
+            v.error = failure.clone();
         });
-        self.finish(if failed {
+        self.finish(if failure.is_some() {
             Outcome::Error
         } else {
             Outcome::Complete
         });
+        failure
     }
 
     /// Wraps the body stream the client reads.
@@ -288,20 +348,28 @@ pub struct Tracked<S> {
 
 impl<S> Tracked<S> {
     fn chunk(&mut self, chunk: &Bytes) {
+        let Some(scanner) = &mut self.scanner else {
+            return;
+        };
+        scanner.feed(chunk);
         if let Some(exchange) = &self.exchange {
+            if let Some(error) = scanner.error() {
+                exchange.failure.report(error.to_owned());
+            }
             let elapsed = exchange.elapsed_ms();
             exchange.update(|v| {
-                v.ttfb_ms.get_or_insert(elapsed);
+                if scanner.answering() {
+                    v.ttfb_ms.get_or_insert(elapsed);
+                }
+                v.last_byte_at = Some(jiff::Timestamp::now());
                 v.bytes += chunk.len() as u64;
             });
         }
-        if let Some(scanner) = &mut self.scanner {
-            scanner.feed(chunk);
-        }
     }
 
-    /// Ends the exchange; `failure` is a stream error. Without either, a body
-    /// still in flight when dropped is a client that went away.
+    /// Ends the exchange; `outcome` is `None` for a body dropped in flight,
+    /// which is a client that went away unless the body had told it of a
+    /// failure: a client hangs up on an `error` event.
     fn end(&mut self, outcome: Option<Result<(), String>>) {
         let Some(mut exchange) = self.exchange.take() else {
             return;
@@ -313,8 +381,13 @@ impl<S> Tracked<S> {
             .unwrap_or_default();
         let failure = match &outcome {
             Some(Err(error)) => Some(error.clone()),
-            _ => scan.error,
-        };
+            Some(Ok(())) => scan.error.or(scan.unfinished.map(str::to_owned)),
+            None => scan.error,
+        }
+        .map(|failure| exchange.failure.report(failure));
+        if outcome.is_some() && failure.is_none() {
+            exchange.failure.clear();
+        }
         exchange.update(|v| {
             v.usage = scan.usage.or(v.usage);
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));
@@ -323,9 +396,9 @@ impl<S> Tracked<S> {
             }
         });
         match (outcome, failure) {
-            (None, _) => drop(exchange),
-            (Some(_), Some(_)) => exchange.finish(Outcome::Error),
+            (_, Some(_)) => exchange.finish(Outcome::Error),
             (Some(_), None) => exchange.finish(Outcome::Complete),
+            (None, None) => drop(exchange),
         }
     }
 }

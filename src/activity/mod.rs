@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::anthropic::{RequestParams, TokenUsage};
 use crate::config::BackendKind;
 
-pub use exchange::{Exchange, Tracked};
+pub use exchange::{BodyFailure, Exchange, Tracked};
 pub use hints::Hint;
 pub use names::NameCount;
 
@@ -89,8 +89,13 @@ pub struct ExchangeView {
     pub credential_refreshed: bool,
     /// From arrival to the backend's response headers.
     pub latency_ms: Option<u64>,
-    /// From arrival to the first body byte handed to the client.
+    /// From arrival to the first content the client was handed: the first
+    /// content block of an event stream, `None` when it had none, or the first
+    /// byte of any other body.
     pub ttfb_ms: Option<u64>,
+    /// When the newest body bytes were handed to the client. Pings the router
+    /// adds to a quiet stream do not count.
+    pub last_byte_at: Option<jiff::Timestamp>,
     pub duration_ms: Option<u64>,
     pub bytes: u64,
     pub usage: Option<TokenUsage>,
@@ -161,6 +166,7 @@ impl Activity {
                 credential_refreshed: false,
                 latency_ms: None,
                 ttfb_ms: None,
+                last_byte_at: None,
                 duration_ms: None,
                 bytes: 0,
                 usage: None,

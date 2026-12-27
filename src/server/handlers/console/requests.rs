@@ -65,7 +65,7 @@ fn speed(view: &ExchangeView) -> Option<f64> {
         complete,
         view.ttfb_ms,
         view.duration_ms,
-        view.usage.map(|usage| usage.output),
+        view.usage.and_then(|usage| usage.output),
     )
     .map(Generation::tokens_per_second)
 }

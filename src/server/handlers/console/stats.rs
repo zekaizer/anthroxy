@@ -44,9 +44,10 @@ pub async fn stats(
     };
     let now = jiff::Timestamp::now();
     let dir = log.dir().display().to_string();
-    let report =
-        tokio::task::spawn_blocking(move || aggregate(&log.read(range.since(now)), range, now))
-            .await
-            .expect("aggregation does not panic");
+    let report = tokio::task::spawn_blocking(move || {
+        aggregate(&log.read(range.read_since(now)), range, now)
+    })
+    .await
+    .expect("aggregation does not panic");
     live(&json!({"enabled": true, "dir": dir, "report": report}))
 }

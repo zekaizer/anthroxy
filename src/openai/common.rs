@@ -4,7 +4,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::ir::{Event, StopReason, Usage};
+use crate::ir::{Event, Failure, StopReason, Usage};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ParseError {
@@ -109,13 +109,20 @@ pub(super) fn push_tool_call(
     }
 }
 
-pub(super) fn stop_reason(finish_reason: &str) -> StopReason {
-    match finish_reason {
+/// How a choice that gives `finish_reason` ends.
+pub(super) fn finish_event(finish_reason: &str) -> Event {
+    Event::Finish(match finish_reason {
         "length" => StopReason::MaxTokens,
         "tool_calls" | "function_call" => StopReason::ToolUse,
         "content_filter" => StopReason::Refusal,
+        // vLLM, for a request its engine gave up.
+        "abort" => {
+            return Event::Error(Failure::upstream(
+                "the backend aborted the answer (finish_reason `abort`)",
+            ));
+        }
         _ => StopReason::EndTurn,
-    }
+    })
 }
 
 /// Where a backend speaking this wire format puts the count of prompt

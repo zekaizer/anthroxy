@@ -9,6 +9,7 @@ use std::time::Duration;
 use anthroxy::activity::Source;
 use anthroxy::config::{Config, process_env};
 use anthroxy::server::Loaded;
+use axum::body::Body;
 use axum::response::Response;
 use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
@@ -37,10 +38,10 @@ fn backend(received: &support::mock_upstream::Received) -> Response {
                 {"id": "unconfigured-model"}
             ]}),
         ),
-        // Paced, so the answer takes time after its first byte.
+        // Paced, so the answer takes long enough to have a speed.
         _ if received.json()["stream"] == json!(true) => sse_response(
             SSE.split_inclusive("\n\n").map(str::to_owned).collect(),
-            Duration::from_millis(20),
+            Duration::from_millis(50),
         ),
         _ => json_response(
             200,
@@ -310,7 +311,7 @@ async fn requests_show_what_is_in_flight_and_what_finished() {
     let router = Arc::new(TestRouter::start(&config_with_backend(&upstream.url(), "")).await);
     let mut body = messages_body("fast");
     body["stream"] = json!(true);
-    let res = router.post("/v1/messages", &body).send().await.unwrap();
+    let mut res = router.post("/v1/messages", &body).send().await.unwrap();
     let id = res.headers()["x-request-id"].to_str().unwrap().to_owned();
 
     let requests = api(&router, "/api/requests").await;
@@ -320,6 +321,15 @@ async fn requests_show_what_is_in_flight_and_what_finished() {
     assert_eq!(in_flight[0]["session"], Value::Null);
     assert_eq!(in_flight[0]["outcome"], Value::Null);
     assert!(in_flight[0]["elapsed_ms"].is_u64());
+    let _ = res.chunk().await.unwrap();
+    let requests = api(&router, "/api/requests").await;
+    let last_byte: jiff::Timestamp = requests["in_flight"][0]["last_byte_at"]
+        .as_str()
+        .expect("a chunk came")
+        .parse()
+        .unwrap();
+    let now: jiff::Timestamp = requests["now"].as_str().unwrap().parse().unwrap();
+    assert!(last_byte <= now, "{requests}");
     let _ = res.text().await.unwrap();
 
     let res = router
@@ -888,6 +898,34 @@ async fn a_test_request_names_a_session_of_its_own() {
 }
 
 #[tokio::test]
+async fn a_test_request_says_the_stream_ended_without_its_end() {
+    let upstream = MockUpstream::start(|_| {
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+            ))
+            .unwrap()
+    })
+    .await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+
+    let (_, smoke) = post_api(
+        &router,
+        "/api/smoke",
+        json!({"model": "fast", "stream": true}),
+    )
+    .await;
+    let view = router
+        .reload
+        .activity
+        .find(smoke["request_id"].as_str().unwrap())
+        .unwrap();
+    assert!(view.error.is_some());
+    assert_eq!(smoke["error"].as_str(), view.error.as_deref(), "{smoke}");
+}
+
+#[tokio::test]
 async fn a_test_request_goes_through_the_route_and_is_marked_as_the_consoles() {
     let upstream = MockUpstream::start(backend).await;
     let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
@@ -1049,6 +1087,47 @@ async fn recordings_can_be_listed_read_and_deleted() {
     let removed: Value = res.json().await.unwrap();
     assert_eq!(removed["removed"], 1);
     assert_eq!(api(&router, "/api/recordings").await["entries"], json!([]));
+}
+
+/// The console folds a request sent again under the one it repeats, which the
+/// prompt and the message count alone cannot tell from a request that differs
+/// further down.
+#[tokio::test]
+async fn a_recording_says_whether_its_request_is_one_sent_before() {
+    let upstream = MockUpstream::start(echo).await;
+    let dir = tempfile::tempdir().unwrap();
+    let extra = format!("\n[logging]\nbody_dir = \"{}\"\n", dir.path().display());
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), &extra)).await;
+    let mut other = messages_body("fast");
+    other["system"] = json!("another system prompt");
+    let mut ids = Vec::new();
+    for body in [messages_body("fast"), messages_body("fast"), other] {
+        let res = router.post("/v1/messages", &body).send().await.unwrap();
+        ids.push(res.headers()["x-request-id"].to_str().unwrap().to_owned());
+        let _ = res.text().await;
+    }
+    let mut listing = Value::Null;
+    for _ in 0..200 {
+        listing = api(&router, "/api/recordings").await;
+        let entries = listing["entries"].as_array().unwrap();
+        if entries.len() == 3 && entries.iter().all(|e| e["outcome"].is_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sha256 = |id: &String| {
+        listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["request_id"] == id.as_str())
+            .and_then(|e| e["request_sha256"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(sha256(&ids[0]).len(), 64, "{listing}");
+    assert_eq!(sha256(&ids[0]), sha256(&ids[1]));
+    assert_ne!(sha256(&ids[0]), sha256(&ids[2]));
 }
 
 /// The header's one job is to say whether anything is wrong, so `/api/status`

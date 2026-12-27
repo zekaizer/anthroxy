@@ -30,8 +30,8 @@ fn record(at: &str, model: Option<&str>) -> StatsRecord {
         bytes: 10,
         outcome: Outcome::Complete,
         usage: Some(TokenUsage {
-            input: 10,
-            output: 50,
+            input: Some(10),
+            output: Some(50),
             cache_read: 80,
             cache_creation: 10,
             cache_reported: true,
@@ -43,13 +43,13 @@ fn record(at: &str, model: Option<&str>) -> StatsRecord {
 fn a_line_round_trips_and_tolerates_fields_it_does_not_know() {
     let original = record("2026-09-11T10:00:00Z", Some("fast"));
     let line = serde_json::to_string(&original).unwrap();
-    assert!(line.starts_with("{\"v\":1,"), "{line}");
+    assert!(line.starts_with("{\"v\":2,"), "{line}");
     assert_eq!(
         serde_json::from_str::<StatsRecord>(&line).unwrap(),
         original
     );
 
-    let newer = line.replacen("{\"v\":1,", "{\"v\":1,\"added_later\":[1],", 1);
+    let newer = line.replacen("{\"v\":2,", "{\"v\":2,\"added_later\":[1],", 1);
     assert_eq!(
         serde_json::from_str::<StatsRecord>(&newer).unwrap(),
         original
@@ -184,7 +184,7 @@ fn aggregation_by_model_and_day() {
     let mut left = record("2026-09-11T09:30:00Z", Some("fast"));
     left.outcome = Outcome::ClientDisconnected;
     left.usage = Some(TokenUsage {
-        input: 5,
+        input: Some(5),
         ..TokenUsage::default()
     });
     records.push(left);
@@ -227,7 +227,7 @@ fn aggregation_by_model_and_day() {
     assert_eq!(fast.output_tokens, 20 * 50);
     assert_eq!(fast.cache_read_tokens, 20 * 80);
     assert_eq!(fast.cache_creation_tokens, 20 * 10);
-    // The disconnected request reported no caching either way, so its five
+    // The disconnected request ended before its counts were whole, so its five
     // prompt tokens are in no hit rate: 1,600 read of the 2,000 that the
     // twenty requests which did report caching sent.
     assert_eq!(fast.cache_silent, 1);
@@ -270,8 +270,8 @@ fn aggregation_by_model_and_day() {
 fn token_totals_saturate_instead_of_wrapping() {
     let mut a = record("2026-09-21T10:00:00Z", Some("m"));
     a.usage = Some(TokenUsage {
-        input: u64::MAX,
-        output: u64::MAX,
+        input: Some(u64::MAX),
+        output: Some(u64::MAX),
         cache_read: u64::MAX,
         cache_creation: u64::MAX,
         cache_reported: true,
@@ -284,7 +284,7 @@ fn token_totals_saturate_instead_of_wrapping() {
 }
 
 #[test]
-fn generation_needs_a_complete_stream_with_time_after_the_first_byte() {
+fn generation_needs_a_complete_stream_with_time_after_the_first_content() {
     let sample = generation(true, true, Some(100), Some(2100), Some(50));
     assert_eq!(
         sample,
@@ -300,6 +300,8 @@ fn generation_needs_a_complete_stream_with_time_after_the_first_byte() {
         (true, true, None, Some(2100), Some(50)),
         (true, true, Some(100), None, Some(50)),
         (true, true, Some(100), Some(100), Some(50)),
+        // An answer handed over in one go.
+        (true, true, Some(100), Some(199), Some(50)),
         (true, true, Some(100), Some(2100), Some(0)),
         (true, true, Some(100), Some(2100), None),
     ] {
@@ -511,32 +513,48 @@ fn a_hit_rate_counts_only_the_requests_that_reported_caching() {
     // failing, which is the opposite of what happened.
     let mut silent = record("2026-09-11T10:00:00Z", Some("fast"));
     silent.usage = Some(TokenUsage {
-        input: 900,
-        output: 50,
+        input: Some(900),
+        output: Some(50),
         cache_read: 0,
         cache_creation: 0,
         cache_reported: false,
     });
-    let mut telling = record("2026-09-11T10:01:00Z", Some("fast"));
+    let mut telling = record("2026-09-11T10:01:00Z", Some("other"));
     telling.usage = Some(TokenUsage {
-        input: 20,
-        output: 50,
+        input: Some(20),
+        output: Some(50),
         cache_read: 80,
         cache_creation: 0,
         cache_reported: true,
     });
     let report = aggregate(
-        &[silent.clone(), telling],
+        &[silent.clone(), telling.clone()],
         Range::Day,
         "2026-09-11T12:00:00Z".parse().unwrap(),
     );
-    let row = &report.models[0];
     assert_eq!(
-        row.cache_hit_rate,
+        report.total.cache_hit_rate,
         Some(0.8),
         "80 of the 100 that were told"
     );
-    assert_eq!(row.cache_silent, 1);
+    assert_eq!(report.total.cache_silent, 1);
+
+    // LiteLLM leaves a count of zero out, so a backend that reports a hit of a
+    // model and says nothing of the next request tells of a miss. What it
+    // served before says nothing yet: its reporting may have been turned on.
+    telling.model = silent.model.clone();
+    telling.upstream_model = silent.upstream_model.clone();
+    let before = silent.clone();
+    silent.ts = ts("2026-09-11T10:02:00Z");
+    let report = aggregate(
+        &[before, telling, silent.clone()],
+        Range::Day,
+        "2026-09-11T12:00:00Z".parse().unwrap(),
+    );
+    for row in [&report.total, &report.models[0], &report.days[0]] {
+        assert_eq!(row.cache_hit_rate, Some(0.08), "80 of 1,000: {}", row.key);
+        assert_eq!(row.cache_silent, 1, "{}", row.key);
+    }
 
     // Nothing reported at all: there is no rate to quote, not a rate of zero.
     let report = aggregate(
@@ -546,6 +564,27 @@ fn a_hit_rate_counts_only_the_requests_that_reported_caching() {
     );
     assert_eq!(report.models[0].cache_hit_rate, None);
     assert_eq!(report.models[0].cache_silent, 1);
+}
+
+/// A day of misses alone reads as a backend without cache counters, unless what
+/// it reported the day before is known.
+#[test]
+fn a_report_before_the_range_tells_a_miss_in_it() {
+    let mut hit = record("2026-09-09T10:00:00Z", Some("fast"));
+    hit.usage.as_mut().unwrap().cache_reported = true;
+    let mut miss = record("2026-09-11T10:00:00Z", Some("fast"));
+    miss.usage = Some(TokenUsage {
+        input: Some(100),
+        output: Some(50),
+        cache_read: 0,
+        cache_creation: 0,
+        cache_reported: false,
+    });
+    let report = aggregate(&[hit, miss], Range::Day, ts("2026-09-11T12:00:00Z"));
+    assert_eq!(report.total.requests, 1, "what came before is in no figure");
+    assert_eq!(report.days.len(), 1);
+    assert_eq!(report.total.cache_hit_rate, Some(0.0));
+    assert_eq!(report.total.cache_silent, 0);
 }
 
 /// Comparing models over time needs each model's own points on the buckets

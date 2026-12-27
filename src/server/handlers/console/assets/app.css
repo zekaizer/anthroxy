@@ -27,6 +27,11 @@
   --control-h: 30px;
   --control-h-sm: 24px;
 
+  /* The sticky header's height, which app.js keeps at what it measures, and
+     where content below it starts. */
+  --header-h: 0px;
+  --page-top: calc(var(--header-h) + var(--space-3));
+
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
   --bg: #f6f7f9;
@@ -35,21 +40,21 @@
   --sunken: #eef1f5;
   --text: #1c2330;
   --muted: #5e6878;
-  --faint: #8a94a4;
+  --faint: #626c7c;
   --line: #dde2ea;
   --line-strong: #c4ccd8;
-  --accent: #2f6fdb;
+  --accent: #2966cc;
   --accent-soft: #e6eefc;
   --accent-line: #b8cdf2;
   /* Text and marks drawn on an --accent fill. */
   --on-accent: #ffffff;
-  --ok: #1f8a4c;
+  --ok: #1a7841;
   --ok-soft: #e3f4ea;
   --ok-line: #b5e0c6;
-  --warn: #9a6400;
+  --warn: #946000;
   --warn-soft: #fbf0d9;
   --warn-line: #e8cf9a;
-  --err: #c23a2b;
+  --err: #be3828;
   --err-soft: #fbe6e3;
   --err-line: #f0bdb5;
   --elev-1: 0 1px 2px rgba(20, 30, 50, 0.06);
@@ -72,7 +77,7 @@
     --sunken: #151a22;
     --text: #e3e7ee;
     --muted: #97a1b1;
-    --faint: #6f7a8a;
+    --faint: #8893a4;
     --line: #333c4a;
     --line-strong: #47525f;
     --accent: #6b9cf2;
@@ -106,6 +111,8 @@ html, body {
   font: var(--text-md)/var(--leading-normal) system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
+html { scroll-padding-top: var(--page-top); }
+
 .boot { padding: var(--space-6) var(--space-4); color: var(--muted); }
 
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -131,6 +138,7 @@ button.small { height: var(--control-h-sm); padding: 0 var(--space-2); font-size
 /* Sits inside a run of text, so it flows with it rather than boxing itself. */
 button.link { display: inline; border: none; background: none; padding: 0; height: auto; color: var(--accent); }
 button.quiet { border-color: transparent; background: none; color: var(--muted); }
+button.quiet.danger:hover:not(:disabled) { color: var(--err); border-color: var(--err-line); }
 
 input[type="text"], input[type="password"], select {
   border: 1px solid var(--line);
@@ -149,6 +157,8 @@ textarea {
   min-width: 0;
 }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Focused by the page to say where the reader is, and nothing to operate. */
+h2:focus-visible { outline: none; }
 
 /* Drawn, not native: a row of native checkboxes beside styled buttons is two
    visual languages in one line. */
@@ -195,6 +205,9 @@ header.top {
   border-bottom: 1px solid var(--line);
   box-shadow: var(--elev-1);
 }
+/* The page's scroll padding is for what lies below the header: focus moving
+   into the header itself would otherwise scroll the page up to clear it. */
+header.top button { scroll-margin-top: calc(-1 * var(--page-top)); }
 .top-row {
   display: flex;
   flex-wrap: wrap;
@@ -206,6 +219,9 @@ header.top {
 }
 .brand { font-weight: 700; font-size: var(--text-lg); }
 .top-meta { color: var(--muted); font-size: var(--text-sm); display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.reading { display: inline-grid; }
+.reading > * { grid-area: 1 / 1; }
+.top-meta:not(.holding) .paused, .top-meta.holding .read { visibility: hidden; }
 .spacer { flex: 1; }
 
 nav.tabs {
@@ -231,6 +247,10 @@ nav.tabs button[aria-selected="true"] { color: var(--text); border-bottom-color:
 nav.tabs button:hover:not(:disabled) { border-color: transparent; border-bottom-color: var(--line-strong); }
 nav.tabs button[aria-selected="true"]:hover { border-bottom-color: var(--accent); }
 
+/* `rerender` holds the reader's place; the browser's own anchoring would move
+   the page a second time. */
+html { overflow-anchor: none; }
+
 main {
   max-width: 1440px;
   margin: 0 auto;
@@ -238,7 +258,6 @@ main {
 }
 
 section.panel {
-  scroll-margin-top: 5.5rem;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -275,7 +294,7 @@ h3 { font-size: var(--text-md); margin: var(--space-4) 0 var(--space-2); }
 .master > .detail > section.panel { margin-bottom: 0; box-shadow: var(--elev-2); }
 /* Beside the list, the detail stays in view under the header wherever the
    list is scrolled to, and scrolls on its own when it is the taller. */
-.master.open > .detail { position: sticky; top: 5.5rem; max-height: calc(100vh - 5.5rem - var(--space-4)); overflow-y: auto; }
+.master.open > .detail { position: sticky; top: var(--page-top); max-height: calc(100vh - var(--page-top) - var(--space-4)); overflow-y: auto; }
 
 /* What is running, when anything is: one line while the router is idle. */
 .strip { margin-bottom: var(--space-4); }
@@ -324,7 +343,7 @@ td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: t
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: var(--surface-hover); }
 tr.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-tr.selected td { background: var(--accent-soft); }
+tr.selected td, tr.selected:hover td { background: var(--accent-soft); }
 tr.selected td:first-child { box-shadow: inset 2px 0 var(--accent); }
 /* The comparison stands off the table it was picked from by what every other
    part of the page stands off the one before it. Empty while nothing is
@@ -343,13 +362,18 @@ tr.attempt td:first-child { box-shadow: inset 2px 0 var(--line); padding-left: v
 td .sub { color: var(--faint); font-size: var(--text-xs); }
 /* A reason beside its badge: one line, however long the backend made it. */
 td .sub.one-line { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Under a row's time: a tool and a file name fit, and the table still fits a
-   1280px window. */
-td .sub.one-line.step { max-width: 12rem; }
 /* A model id is full of hyphens, so a narrow column would break it into a
    column of syllables; the table scrolls instead. */
 td.model { min-width: 11rem; }
 td.model .sub { white-space: nowrap; }
+/* The columns of the Requests tables that share what the numbers leave, and
+   clip what does not fit: a width of their own content would push the numbers,
+   and beside an open detail the result, off the screen. The least of the first
+   two together is what a 430px window shows. */
+td.flex { width: 24%; min-width: 10rem; max-width: 0; }
+td.flex.result { width: 32%; min-width: 13rem; }
+td.flex.model { width: 22%; min-width: 11rem; }
+td.flex.model .sub { overflow: hidden; text-overflow: ellipsis; }
 .nowrap { white-space: nowrap; }
 /* break-word, not anywhere: a long value widens its table, which scrolls,
    instead of squeezing the column to one character. */
@@ -570,7 +594,7 @@ figure.chart figcaption { display: flex; flex-wrap: wrap; align-items: baseline;
 details > summary { cursor: pointer; color: var(--muted); }
 
 .inspect { display: grid; grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
-.section-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 6rem; }
+.section-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: var(--page-top); }
 .section-nav button { display: grid; grid-template-columns: 1fr auto; gap: 2px var(--space-2); text-align: left; border-color: transparent; background: none; height: auto; padding: var(--space-1) var(--space-2); }
 .section-nav button[aria-current="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
 .section-nav button.empty { opacity: 0.55; }
@@ -580,8 +604,15 @@ details > summary { cursor: pointer; color: var(--muted); }
 .section-nav .bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .section-nav .bar span { display: block; height: 100%; background: var(--accent); }
 .section-body { min-width: 0; }
-.inspector { scroll-margin-top: 5.5rem; }
-td.prompt-cell { min-width: 16rem; }
+/* What a row sends takes the width the other columns leave, and does not
+   widen the table. */
+td.prompt-cell { width: 100%; min-width: 18rem; max-width: 0; }
+td.prompt-cell .sub.one-line { max-width: none; }
+/* A row's own Delete keeps its place and shows for the row pointed at or
+   focused; without a pointer that hovers it always shows. */
+@media (hover: hover) {
+  tr.clickable:not(:hover, :focus-within) button.quiet.danger { opacity: 0; }
+}
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .prompt { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 var(--radius-md) var(--radius-md) 0; padding: var(--space-2) var(--space-3); }
 .section-body > .note:first-child { margin-top: 0; }
@@ -596,7 +627,7 @@ details.item.group { border: none; }
 details.item.group > summary { padding-left: 0; }
 details.item.group > .item-body { padding: 0; }
 details.item.reminder, details.item.notice, details.item.thinking { background: var(--bg); }
-details.message.flash { outline: 2px solid var(--accent); }
+.flash { outline: 2px solid var(--accent); }
 mark { background: var(--warn-soft); color: inherit; outline: 1px solid var(--warn); border-radius: 2px; }
 summary .kinds { white-space: nowrap; font-size: var(--text-xs); color: var(--muted); }
 summary .preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
@@ -641,4 +672,5 @@ img.thumb { display: block; max-width: min(100%, 320px); max-height: 240px; bord
   section.panel { padding: var(--space-2) var(--space-3) var(--space-3); }
   dl.facts, .detail dl.facts { grid-template-columns: 1fr; }
   dl.facts dt { margin-top: var(--space-1); }
+  details.item > summary { flex-wrap: wrap; }
 }

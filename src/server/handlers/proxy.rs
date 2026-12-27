@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Extension;
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::response::Response;
 use bytes::Bytes;
@@ -17,7 +17,7 @@ use http::header::{CONTENT_TYPE, USER_AGENT};
 use http_body_util::LengthLimitError;
 
 use crate::activity::hints::{self, UpstreamFailure};
-use crate::activity::{ERROR_BODY_BYTES, Exchange, Source};
+use crate::activity::{BodyFailure, ERROR_BODY_BYTES, Exchange, Source};
 use crate::anthropic;
 use crate::config::BackendKind;
 use crate::config::view::REDACTED;
@@ -77,6 +77,7 @@ pub async fn serve(
         });
     }
     let cut = exchange.cut_signal();
+    let failure = exchange.failure();
     let mut exchange = Some(exchange);
     match handle(
         snapshot,
@@ -84,6 +85,7 @@ pub async fn serve(
         request,
         &mut exchange,
         cut,
+        failure,
         body_timeout,
     )
     .await
@@ -91,35 +93,45 @@ pub async fn serve(
         Ok(response) => response,
         Err(error) => {
             let status = error.status().as_u16();
+            let text = error.to_string();
             // Claude Code sends the turn again without `thread` (ADR-0027).
-            if let RouterError::Refused {
-                code: Some(anthropic::THREAD_UNSUPPORTED),
-                ..
-            } = error
-            {
-                tracing::info!(reason = %error, status, "asked the client to resend without a thread");
+            let resend = matches!(
+                error,
+                RouterError::Refused {
+                    code: Some(anthropic::THREAD_UNSUPPORTED),
+                    ..
+                }
+            );
+            let response = error.into_response(request_id);
+            if let Some(bytes) = response.body().size_hint().exact() {
+                note(&exchange, |e| e.answer_size(bytes));
+            }
+            if resend {
+                tracing::info!(reason = %text, status, "asked the client to resend without a thread");
                 if let Some(exchange) = exchange {
-                    exchange.ask_to_resend(status, error.to_string());
+                    exchange.ask_to_resend(status, text);
                 }
             } else {
-                tracing::warn!(error = %error, status, "request failed in router");
+                tracing::warn!(error = %text, status, "request failed in router");
                 if let Some(exchange) = exchange {
-                    exchange.fail(status, error.to_string());
+                    exchange.fail(status, text);
                 }
             }
-            error.into_response(request_id)
+            response
         }
     }
 }
 
 /// `exchange` stays in place until a response body takes it; an error return
-/// leaves it for the caller to fail. `cut` goes to the recorder and the relay.
+/// leaves it for the caller to fail. `cut` goes to the recorder and the relay,
+/// `failure` to the relay.
 async fn handle(
     state: &Snapshot,
     request_id: &RequestId,
     request: Request,
     exchange: &mut Option<Exchange>,
     cut: tokio::sync::watch::Receiver<bool>,
+    failure: BodyFailure,
     body_timeout: std::time::Duration,
 ) -> Result<Response, RouterError> {
     let started = Instant::now();
@@ -127,6 +139,7 @@ async fn handle(
     let body = tokio::time::timeout(body_timeout, read_body(body, state.max_body_bytes))
         .await
         .map_err(|_| RouterError::BodyTimeout(body_timeout))??;
+    note(exchange, |e| e.arrived(body.len()));
 
     let peek = anthropic::peek(&body)?;
     // Read from the client's body, before any rewrite or translation.
@@ -167,7 +180,12 @@ async fn handle(
         match state.registry.resolve(&requested_model) {
             Some(resolution) => Routed::Config(resolution),
             None => {
-                note(exchange, |e| e.unrouted(&requested_model));
+                note(exchange, |e| {
+                    e.unrouted(
+                        &requested_model,
+                        hints::unknown_model(&requested_model, state.registry.routes()),
+                    )
+                });
                 return Err(RouterError::unknown_model(
                     &requested_model,
                     &state.registry,
@@ -309,6 +327,9 @@ async fn handle(
     {
         Ok(upstream) => upstream,
         Err(error) => {
+            if let UpstreamError::Transport { attempts, .. } = &error {
+                note(exchange, |e| e.unreachable(*attempts));
+            }
             record_failure(recorder, &error);
             return Err(error.into());
         }
@@ -320,21 +341,23 @@ async fn handle(
         latency_ms = upstream.latency.as_millis() as u64,
         "upstream responded"
     );
+    // From arrival, like the other times of the entry and the recording.
+    let latency = started.elapsed();
     note(exchange, |e| {
         e.responded(
             status.as_u16(),
             upstream.attempts,
             upstream.credential_refreshed,
-            upstream.latency,
+            latency,
         )
     });
 
-    let recorder = recorder.map(|mut recorder| {
+    let mut recorder = recorder.map(|mut recorder| {
         recorder.response_started(
             status,
             upstream.response.headers(),
             upstream.attempts,
-            upstream.latency.as_millis() as u64,
+            latency.as_millis() as u64,
         );
         recorder
     });
@@ -368,7 +391,7 @@ async fn handle(
     let mut answered = status;
     let body = if status.is_client_error() || status.is_server_error() {
         // Buffered whole, since hints are read from it and it may be reworded (ADR-0020, ADR-0025).
-        let raw = read_all(upstream, &backend.name, recorder).await?;
+        let raw = read_all(upstream, &backend.name, &mut recorder).await?;
         tracing::warn!(
             status = status.as_u16(),
             bytes = raw.len(),
@@ -409,24 +432,36 @@ async fn handle(
                         (Bytes::from(body), Some("application/json".to_owned()))
                     }
                     ReplyBody::ForClient => {
-                        return Err(RouterError::refused(
-                            &backend.name,
-                            refusal.failure,
-                            &images_refused,
-                        ));
+                        let error =
+                            RouterError::refused(&backend.name, refusal.failure, &images_refused);
+                        if let Some(recorder) = recorder {
+                            recorder.refused(Some(&error.to_string()));
+                        }
+                        return Err(error);
                     }
                 }
             }
         };
-        if let Some(exchange) = exchange.take() {
-            exchange.finish_body(answered.as_u16(), &bytes, content_type.as_deref());
+        let error = exchange.take().and_then(|exchange| {
+            exchange.finish_body(answered.as_u16(), &bytes, content_type.as_deref())
+        });
+        if let Some(recorder) = recorder {
+            recorder.refused(error.as_deref());
         }
         Body::from(bytes)
     } else {
         match backend.kind {
             BackendKind::Passthrough => {
                 let events = is_event_stream(upstream.response.headers());
-                let relay = Relay::new(upstream.bytes_stream(), span, started, recorder, cut);
+                let relay = Relay::new(
+                    upstream.bytes_stream(),
+                    &backend.name,
+                    span,
+                    started,
+                    recorder,
+                    cut,
+                    failure,
+                );
                 match (exchange.take(), events) {
                     (Some(exchange), _) => {
                         Body::from_stream(exchange.track(relay, content_type.as_deref()))
@@ -437,19 +472,28 @@ async fn handle(
             // ADR-0003: relayed as it arrives.
             BackendKind::Anthropic => {
                 if !peek.stream {
-                    let raw = read_all(upstream, &backend.name, recorder).await?;
+                    let raw = read_all(upstream, &backend.name, &mut recorder).await?;
                     tracing::info!(
                         bytes = raw.len(),
                         duration_ms = started.elapsed().as_millis() as u64,
                         "response body complete"
                     );
-                    if let Some(exchange) = exchange.take() {
-                        exchange.finish_body(status.as_u16(), &raw, content_type.as_deref());
-                    }
+                    let failure = exchange.take().and_then(|exchange| {
+                        exchange.finish_body(status.as_u16(), &raw, content_type.as_deref())
+                    });
+                    finish_recording(recorder, &RelayOutcome::read(failure));
                     Body::from(raw)
                 } else {
                     let events = is_event_stream(upstream.response.headers());
-                    let relay = Relay::new(upstream.bytes_stream(), span, started, recorder, cut);
+                    let relay = Relay::new(
+                        upstream.bytes_stream(),
+                        &backend.name,
+                        span,
+                        started,
+                        recorder,
+                        cut,
+                        failure,
+                    );
                     match (exchange.take(), events) {
                         (Some(exchange), true) => Body::from_stream(Pings::new(
                             exchange.track(relay, content_type.as_deref()),
@@ -474,6 +518,7 @@ async fn handle(
                     recorder,
                     exchange,
                     cut,
+                    failure,
                     &images_refused,
                 )
                 .await?;
@@ -507,9 +552,13 @@ fn redirect_target(status: http::StatusCode, headers: &http::HeaderMap) -> Optio
 
 /// Ends the record of an exchange that failed before a body was relayed;
 /// without it the entry keeps the shape it had when the request went out.
-fn record_failure(recorder: Option<Recorder>, error: &impl std::fmt::Display) {
+pub(super) fn record_failure(recorder: Option<Recorder>, error: &impl std::fmt::Display) {
+    finish_recording(recorder, &RelayOutcome::UpstreamError(error.to_string()));
+}
+
+pub(super) fn finish_recording(recorder: Option<Recorder>, outcome: &RelayOutcome) {
     if let Some(recorder) = recorder {
-        recorder.finish(&RelayOutcome::UpstreamError(error.to_string()));
+        recorder.finish(outcome);
     }
 }
 

@@ -10,7 +10,7 @@ use http::{HeaderMap, Method, StatusCode};
 use super::header_command::{Attempt, HeaderCommandError};
 use super::{
     Backend, BodyClock, BodyError, ClientBuildError, Decision, HttpClients, RetryPolicy, Target,
-    TimedBody, TimeoutClock, Timeouts, Transport,
+    TimedBody, TimeoutClock, Timeouts, Transport, is_event_stream,
 };
 use crate::config::{BackendConfig, BackendKind, UpstreamConfig};
 use crate::credential::CredentialError;
@@ -271,6 +271,8 @@ impl UpstreamClient {
                             tokio::time::sleep(delay).await;
                         }
                         Decision::GiveUp => {
+                            let events = (request.stream && is_event_stream(response.headers()))
+                                .then_some(backend.kind);
                             return Ok(UpstreamResponse {
                                 response,
                                 attempts: attempt,
@@ -278,7 +280,9 @@ impl UpstreamClient {
                                 latency: started.elapsed(),
                                 body: BodyClock {
                                     stream: request.stream,
+                                    events,
                                     deadline: header_deadline,
+                                    first_byte: self.timeouts.stream_first_byte,
                                     idle: self.timeouts.stream_idle,
                                 },
                             });
@@ -318,7 +322,7 @@ fn without_userinfo(url: &str) -> String {
     }
 }
 
-fn sha256_hex(body: &[u8]) -> String {
+pub(crate) fn sha256_hex(body: &[u8]) -> String {
     use std::fmt::Write;
     ring::digest::digest(&ring::digest::SHA256, body)
         .as_ref()

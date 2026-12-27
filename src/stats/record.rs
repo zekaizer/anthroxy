@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::activity::{ExchangeView, Outcome, Source};
 use crate::anthropic::TokenUsage;
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// Routing, status, timings and usage of one exchange; never content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,8 @@ pub struct StatsRecord {
     pub credential_refreshed: bool,
     #[serde(default)]
     pub latency_ms: Option<u64>,
+    /// As [`ExchangeView::ttfb_ms`]. Before version 2, the first byte of an
+    /// event stream too.
     #[serde(default)]
     pub ttfb_ms: Option<u64>,
     #[serde(default)]

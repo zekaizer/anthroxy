@@ -28,8 +28,8 @@ retention = "90d"                # delete daily files older than this; "0s" keep
 [upstream]
 connect_timeout = "10s"
 non_stream_timeout = "15m"       # whole non-stream response after connect
-stream_first_byte_timeout = "5m" # stream: until the first body byte
-stream_idle_timeout = "60s"      # stream: silence between subsequent chunks
+stream_first_byte_timeout = "5m" # stream: silence until the model's first output (see the reference below)
+stream_idle_timeout = "60s"      # stream: silence after that
 retries = 2                      # after connection failures only
 retry_backoff = "200ms"
 retry_on_status = []             # e.g. [502, 503]
@@ -373,6 +373,18 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   which is sent as basic auth. It is a secret like any other: wherever the
   router shows a backend URL — the console, `check`, the startup lines, a
   rejected configuration — the userinfo is replaced by `<redacted>`.
+- `upstream.stream_first_byte_timeout` and `upstream.stream_idle_timeout` bound
+  how long a streaming backend may stay silent, before and after the model's
+  first output. The first covers the wait for response headers, the queue and
+  the prompt's processing. A backend may open its stream before all that is
+  done: `message_start`, an empty content block, a role-only chunk, a ping or
+  an SSE comment is not output, and each restarts the wait instead of ending
+  it; that wait is `stream_idle_timeout` when it is the longer of the two. From
+  the first text, thinking or tool call on, `stream_idle_timeout` applies and
+  every chunk, keep-alives included, restarts it. It also applies from the first
+  chunk to a stream that stops in the middle of an event, to events the router
+  does not recognise and to an answer that is not `text/event-stream`. The log
+  names whichever ran out (`upstream.stream_idle_timeout elapsed`).
 - `upstream.retries` sends a request again only when the backend never saw it:
   a connection that was refused, or reset before the request was written (one
   closed after it, before any status line, is not resent: the backend may have
@@ -388,13 +400,15 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   `stats.dir`: request id, time, requested and routed model and how the name
   matched (`exact`, `alias` or `default`), backend, upstream model, stream flag,
   status, attempts and whether one of them re-sent the request with a
-  re-acquired credential, latency, time to first byte, duration, bytes, outcome
+  re-acquired credential, latency, time to first byte
+  ([as the console defines it](console.md)), duration, bytes, outcome
   (`complete`, `error`, `client_disconnected`, or `asked_to_resend` for a
   request refused for its [message thread](claude-code.md#message-threads),
   which no figure counts) and token usage (input, output, cache read, cache
-  write). Message content, error bodies and headers are never written. Daily
-  files older than `stats.retention` are deleted with the body log sweep.
-  `count_tokens` and `/v1/models` are not counted.
+  write; input or output is `null` when the backend did not give it, as in a
+  stream cut before its end). Message content, error bodies and headers are
+  never written. Daily files older than `stats.retention` are deleted with the
+  body log sweep. `count_tokens` and `/v1/models` are not counted.
 
 ### Intercepting
 

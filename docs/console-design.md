@@ -20,6 +20,10 @@ change with the theme.
 | Control height | `--control-h` 30, `--control-h-sm` 24 |
 | Elevation | `--elev-1`, `--elev-2` |
 
+`--page-top` is where content starts below the sticky header, whose height
+`app.js` measures into `--header-h`. The page's scroll padding and every sticky
+column use it, so nothing needs a scroll margin of its own.
+
 Colour comes in named roles, never as a literal: surfaces (`--bg`, `--surface`,
 `--surface-hover`, `--sunken`), text (`--text`, `--muted`, `--faint`), lines
 (`--line`, `--line-strong`), and four judgement families each with a foreground,
@@ -27,6 +31,13 @@ a soft fill and a line — `--accent`, `--ok`, `--warn`, `--err` — with
 `--on-accent` for text and marks drawn on an `--accent` fill. Charts draw from
 `--series-1…3` and `--critical`, which were validated as a set against
 `--surface`.
+
+Every text colour reads at 4.5:1 or better (WCAG AA for 12–13px text) on each
+fill it is drawn on, in both themes: `--faint` and `--muted` on `--surface`,
+`--surface-hover`, `--sunken`, `--bg` and a selected row's `--accent-soft`; each
+judgement colour on those and on its own soft fill; `--on-accent` on
+`--accent`. `--faint` is small print, not decoration: it carries what tells
+rows apart. Compute the ratios again when any of these changes.
 
 A number that is not on a scale usually means the rule is drawing something the
 components already draw. Reach for the component first.
@@ -67,6 +78,18 @@ two sessions share one.
   not a `style` attribute.
 - **Both themes, every time.** A colour added for light mode without its dark
   counterpart is a half-written rule.
+- **A refresh never moves the reader.** A redraw nobody clicked for leaves what
+  is being read where it is on screen, and leaves open what was opened. It goes
+  through `rerender`, never a bare `replace`, with the new content built whole
+  before it is handed over. `rerender` holds the row or message nearest the
+  upper third of the window, so give each a stable `data-key` (`data-message`
+  for a message), and give one to a block of text without rows and to a line
+  that others can appear above; a text that is clipped once it is long is a
+  `data-cap` box, short or long, whose button carries `data-expand`. Only at the
+  very top of the page do new rows push the old ones down, and on the Recordings
+  list not even there while a row has the focus, as the one last open has on the
+  way back to it. While text is selected no refresh starts, and the header says
+  so.
 - **`title` is not documentation.** It is for the value a cell had to shorten,
   such as a session id under its number.
 

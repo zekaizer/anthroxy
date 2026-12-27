@@ -24,6 +24,8 @@ pub enum Event {
         arguments: String,
     },
     Finish(StopReason),
+    /// The counts so far; a later one replaces it. Ahead of `Start` when the
+    /// backend gives them with its first chunk.
     Usage(Usage),
     /// The backend failed, or sent something the router could not read;
     /// nothing meaningful follows.

@@ -16,6 +16,7 @@ mod transport;
 mod tests;
 
 pub use backend::{Backend, BackendBuildError};
+pub(crate) use client::sha256_hex;
 pub use client::{
     Origin, UpstreamClient, UpstreamError, UpstreamRequest, UpstreamResponse, describe,
 };

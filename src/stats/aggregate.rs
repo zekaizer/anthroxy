@@ -1,6 +1,6 @@
 //! Per-model and per-day figures over a range of records.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
@@ -57,6 +57,15 @@ impl Range {
         now.checked_sub(jiff::SignedDuration::from_hours(24 * days))
             .ok()
     }
+
+    /// Where the records [`aggregate`] is given start: a week ahead of the
+    /// range, so that a backend is known to report its cache on a day when it
+    /// had nothing to report.
+    pub fn read_since(self, now: jiff::Timestamp) -> Option<jiff::Timestamp> {
+        self.since(now)?
+            .checked_sub(jiff::SignedDuration::from_hours(24 * 7))
+            .ok()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -108,14 +117,15 @@ pub struct Row {
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
     /// Share of prompt tokens read from a cache.
-    /// Read tokens over the prompt tokens of the requests that reported
-    /// caching at all; `None` when none of them did.
+    /// Read tokens over the prompt tokens of the requests whose backend
+    /// reports caching at all; `None` when none of them does.
     pub cache_hit_rate: Option<f64>,
-    /// Requests whose backend said nothing about caching, so they are in no
-    /// hit rate. A backend can cache well and report nothing: vLLM ships
-    /// with prefix caching on and `--enable-prompt-tokens-details` off.
+    /// Requests in no hit rate: they came without cache counts, and either not
+    /// whole or before their backend first reported a cached token of the model.
+    /// A backend can cache well and report nothing: vLLM ships with prefix
+    /// caching on and `--enable-prompt-tokens-details` off.
     pub cache_silent: u64,
-    /// Output tokens over the time between first byte and end, streamed
+    /// Output tokens over the time between first content and end, streamed
     /// complete exchanges only.
     pub output_tokens_per_second: Option<f64>,
 }
@@ -131,7 +141,7 @@ pub struct Fallback {
 }
 
 /// Output tokens and the milliseconds spent producing them after the first
-/// byte, for an exchange that streamed to completion.
+/// content, for an exchange that streamed to completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Generation {
     pub tokens: u64,
@@ -144,9 +154,13 @@ impl Generation {
     }
 }
 
+/// Less than this between first content and end is an answer handed over in one
+/// go, which says how fast it was sent and not how fast it was generated.
+const MIN_GENERATION_MS: u64 = 100;
+
 /// The sample output speed is measured from. `None` for an exchange that did
-/// not stream to completion, produced no output, or has no time between its
-/// first byte and its end: its timing says nothing about generation.
+/// not stream to completion, produced no output, or took less than
+/// [`MIN_GENERATION_MS`] from its first content to its end.
 pub fn generation(
     stream: bool,
     complete: bool,
@@ -158,27 +172,37 @@ pub fn generation(
         return None;
     }
     let (ttfb, duration, tokens) = (ttfb_ms?, duration_ms?, output_tokens?);
-    (duration > ttfb && tokens > 0).then_some(Generation {
-        tokens,
-        millis: duration - ttfb,
-    })
+    let millis = duration.saturating_sub(ttfb);
+    (millis >= MIN_GENERATION_MS && tokens > 0).then_some(Generation { tokens, millis })
 }
 
-/// Figures over `records`, which the caller read for `range` ending `now`. A
-/// record of [`Outcome::AskedToResend`] is in none of them - the same turn
-/// follows as a record of its own.
+/// Figures over the `records` of `range` ending `now`; one from before it only
+/// tells that its backend reports caching ([`Range::read_since`]). A record of
+/// [`Outcome::AskedToResend`] is in none of them - the same turn follows as a
+/// record of its own.
 pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) -> Report {
+    let since = range.since(now);
+    let mut telling = Telling::new();
+    for record in records {
+        if record
+            .usage
+            .is_some_and(|usage| usage.cache_read > 0 || usage.cache_creation > 0)
+        {
+            let first = telling.entry(served_by(record)).or_insert(record.ts);
+            *first = record.ts.min(*first);
+        }
+    }
     let records: Vec<&StatsRecord> = records
         .iter()
+        .filter(|record| since.is_none_or(|since| record.ts >= since))
         .filter(|record| record.outcome != Outcome::AskedToResend)
         .collect();
-    let since = range.since(now);
     let mut total = Group::new("total", false);
     let mut models: BTreeMap<String, Group> = BTreeMap::new();
     let mut days: BTreeMap<String, Group> = BTreeMap::new();
     let mut fallbacks: BTreeMap<(String, Option<String>), Fallback> = BTreeMap::new();
     for &record in &records {
-        total.add(record);
+        total.add(record, &telling);
         if let Some((requested, model)) = unserved_name(record) {
             let key = (requested.to_owned(), model.map(str::to_owned));
             let fallback = fallbacks.entry(key).or_insert_with(|| Fallback {
@@ -194,7 +218,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
         models
             .entry(model.to_owned())
             .or_insert_with(|| Group::new(model, true))
-            .add(record);
+            .add(record, &telling);
         let day = record
             .ts
             .to_zoned(jiff::tz::TimeZone::UTC)
@@ -202,7 +226,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
             .to_string();
         days.entry(day.clone())
             .or_insert_with(|| Group::new(&day, false))
-            .add(record);
+            .add(record, &telling);
     }
     let starts = buckets(&records, range, since, now);
     let mut models: Vec<Row> = models.into_values().map(Group::finish).collect();
@@ -221,7 +245,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
             Range::Week => "6h",
             Range::Month | Range::All => "1d",
         },
-        series: series(records.iter().copied(), &starts, range),
+        series: series(records.iter().copied(), &starts, range, &telling),
         model_series: models
             .iter()
             .map(|row| {
@@ -230,6 +254,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
                     records.iter().copied().filter(|r| model_of(r) == key),
                     &starts,
                     range,
+                    &telling,
                 );
                 (key, rows)
             })
@@ -239,6 +264,15 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
         fallbacks,
         days: days.into_values().map(Group::finish).collect(),
     }
+}
+
+/// What serves the models whose cached tokens were reported, and since when. A
+/// later response of these whose usage came whole, with its output, and has no
+/// cache count is a miss: LiteLLM leaves out a zero.
+type Telling<'a> = HashMap<(Option<&'a str>, Option<&'a str>), jiff::Timestamp>;
+
+fn served_by(record: &StatsRecord) -> (Option<&str>, Option<&str>) {
+    (record.backend.as_deref(), record.upstream_model.as_deref())
 }
 
 /// The model a record is counted under: the route it took, or `(unrouted)`
@@ -286,6 +320,7 @@ fn series<'a>(
     records: impl Iterator<Item = &'a StatsRecord>,
     starts: &[i64],
     range: Range,
+    telling: &Telling,
 ) -> Vec<Row> {
     let width = range.bucket().as_secs();
     let floor = |at: jiff::Timestamp| at.as_second().div_euclid(width) * width;
@@ -300,7 +335,7 @@ fn series<'a>(
         .collect();
     for record in records {
         if let Some(group) = groups.get_mut(&floor(record.ts)) {
-            group.add(record);
+            group.add(record, telling);
         }
     }
     groups.into_values().map(Group::finish).collect()
@@ -315,8 +350,8 @@ struct Group {
     duration: Vec<u64>,
     generating_ms: u64,
     generated: u64,
-    /// Prompt tokens of the requests that reported caching, which is the
-    /// only denominator a hit rate can honestly use.
+    /// Prompt tokens of the requests whose backend reports caching, which is
+    /// the only denominator a hit rate can honestly use.
     cache_prompt: u64,
 }
 
@@ -336,7 +371,7 @@ impl Group {
         }
     }
 
-    fn add(&mut self, record: &StatsRecord) {
+    fn add(&mut self, record: &StatsRecord, telling: &Telling) {
         let row = &mut self.row;
         row.requests += 1;
         if self.names_backend && row.backend.is_none() {
@@ -356,13 +391,17 @@ impl Group {
         row.defaulted += u64::from(record.matched.as_deref() == Some("default"));
         if let Some(usage) = record.usage {
             // Counts come from upstream bodies: they saturate, never wrap.
-            row.input_tokens = row.input_tokens.saturating_add(usage.input);
-            row.output_tokens = row.output_tokens.saturating_add(usage.output);
+            row.input_tokens = row.input_tokens.saturating_add(usage.input.unwrap_or(0));
+            row.output_tokens = row.output_tokens.saturating_add(usage.output.unwrap_or(0));
             row.cache_read_tokens = row.cache_read_tokens.saturating_add(usage.cache_read);
             row.cache_creation_tokens = row
                 .cache_creation_tokens
                 .saturating_add(usage.cache_creation);
-            if usage.cache_known() {
+            let missed = usage.output.is_some()
+                && telling
+                    .get(&served_by(record))
+                    .is_some_and(|first| record.ts >= *first);
+            if usage.cache_known() || missed {
                 self.cache_prompt = self.cache_prompt.saturating_add(usage.prompt());
             } else {
                 row.cache_silent += 1;
@@ -378,7 +417,7 @@ impl Group {
             true,
             record.ttfb_ms,
             record.duration_ms,
-            record.usage.map(|u| u.output),
+            record.usage.and_then(|u| u.output),
         ) {
             self.generating_ms = self.generating_ms.saturating_add(sample.millis);
             self.generated = self.generated.saturating_add(sample.tokens);

@@ -32,10 +32,11 @@ networking is set to `mirrored`.
 
 - **Logs.** Text by default, `--log-format json` for shippers. Each request runs
   in a span `request{id=… method=… path=… model=… backend=…}`; the lines you
-  will look for are `routed`, `upstream responded` (status, attempts, latency),
-  `response body complete` (bytes, chunks, time to first byte) and the `WARN`s:
-  retries, credential refreshes, `header command failed` (attempt, duration,
-  cause with the command's stderr), client disconnects, upstream errors. A
+  will look for are `routed`, `upstream responded` (status, attempts, latency
+  since the router began to send), `response body complete` (bytes, chunks, time
+  to first byte) and the `WARN`s: retries, credential refreshes, `header command
+  failed` (attempt, duration, cause with the command's stderr), client
+  disconnects, upstream errors. A
   `header_command` that worked logs `header command ran` at `debug` with the
   header names it set; its values are never logged. `asked the client to resend
   without a thread` is no failure and is logged at `INFO`: Claude Code sends the
@@ -61,16 +62,25 @@ networking is set to `mirrored`.
   while the model was working or a slash or shell command counts as a prompt and
   Claude Code's notices (hook feedback, task notifications, command output,
   compaction summaries) do not, and, when the last message carries no prompt,
-  what it sends instead, status, timings, outcome). Entries older than
-  `logging.body_retention` (default 7 days) are deleted at startup and every 10
-  minutes; set it to `0s` to keep everything. A recording holds the whole
-  conversation, so on Unix the router creates the directory and everything under
-  it owner-only; a `body_dir` that already exists keeps the mode it has, but
-  must belong to the router's account and not be a symbolic link (a shared
-  parent such as `/var/tmp` lets anyone plant one), and no file under it is
-  ever written through a link. A response is kept up to 64 MiB per entry; a
-  longer one is counted in full, stored to that point, and marked
-  `truncated` in `meta.json`.
+  what it sends instead, status, timings, outcome, for an error status the
+  backend sent the reason as `error`, on one line cut to 300 characters, and the
+  SHA-256 of `request.json`). Entries older than `logging.body_retention`
+  (default 7 days) are deleted at startup and every 10 minutes; set it to `0s`
+  to keep everything. A recording holds the whole conversation, so on Unix the
+  router creates the directory and everything under it owner-only; a `body_dir`
+  that already exists keeps the mode it has, but must belong to the router's
+  account and not be a symbolic link (a shared parent such as `/var/tmp` lets
+  anyone plant one), and no file under it is ever written through a link. A
+  response is kept up to 64 MiB per entry; a longer one is counted in full,
+  stored to that point, and marked `truncated` in `meta.json`. `outcome` there
+  is `complete`, `client_disconnected`, `stopped`, or `upstream_error: <why>`
+  for an exchange that failed: the backend could not be reached, broke off its
+  response, ended a stream without its end (`message_stop`; on an `openai`
+  backend a `finish_reason` or `[DONE]`) or a message without a `stop_reason`,
+  sent an error inside a 200, or sent what the router could not translate. The
+  status and the response stay the backend's own, so a 200 recorded that way may
+  have reached the client as a 502, and an error status the backend sent whole
+  is `complete`.
 - **Console.** The Requests tab has each failure's upstream error body and hints
   without reading the journal; Tools → Probe runs credential commands and model
   lists inside the service process, which is where environment differences show;

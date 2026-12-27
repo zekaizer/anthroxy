@@ -5,9 +5,11 @@
 //! have to go and find: a backend whose credential the router does not hold,
 //! and a request that failed a moment ago.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
-use crate::activity::{Activity, Outcome};
+use crate::activity::{Activity, ExchangeView, Outcome};
 use crate::config::CredentialConfig;
 use crate::server::Snapshot;
 
@@ -23,7 +25,7 @@ const TROUBLE: &str = "trouble";
 pub fn report(snapshot: &Snapshot, activity: &Activity, now: jiff::Timestamp) -> Value {
     let mut problems: Vec<Value> = Vec::new();
     problems.extend(credentials(snapshot));
-    problems.extend(recent_failures(activity, now));
+    problems.extend(recent_failures(&activity.recent(), now));
     let level = if problems.iter().any(|p| p["level"] == TROUBLE) {
         TROUBLE
     } else if problems.is_empty() {
@@ -80,12 +82,14 @@ fn credentials(snapshot: &Snapshot) -> Vec<Value> {
         .collect()
 }
 
-fn recent_failures(activity: &Activity, now: jiff::Timestamp) -> Option<Value> {
+fn recent_failures(recent: &[Arc<ExchangeView>], now: jiff::Timestamp) -> Option<Value> {
     let since = now.checked_sub(RECENT).unwrap_or(now);
-    let failed: Vec<_> = activity
-        .recent()
-        .into_iter()
-        .filter(|view| view.received_at >= since && view.outcome == Some(Outcome::Error))
+    let failed: Vec<_> = recent
+        .iter()
+        .filter(|view| {
+            let ran = std::time::Duration::from_millis(view.duration_ms.unwrap_or_default());
+            view.received_at + ran >= since && view.outcome == Some(Outcome::Error)
+        })
         .collect();
     if failed.is_empty() {
         return None;
@@ -107,4 +111,35 @@ fn recent_failures(activity: &Activity, now: jiff::Timestamp) -> Option<Value> {
         ),
         "detail": failed.iter().find_map(|view| view.error.clone()),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activity::Source;
+
+    #[test]
+    fn a_failure_is_recent_by_when_the_request_ended() {
+        let activity = Activity::new();
+        activity
+            .begin(
+                "rtr_1",
+                Source::Client,
+                None,
+                "POST",
+                "/v1/messages",
+                tokio::sync::watch::channel(false).1,
+            )
+            .fail(502, "died at the end".to_owned());
+        let failed = |ran_secs: i64, ended_secs_ago: i64| {
+            let now = jiff::Timestamp::now();
+            let mut view = activity.recent()[0].as_ref().clone();
+            view.duration_ms = Some(ran_secs as u64 * 1000);
+            view.received_at = now - jiff::SignedDuration::from_secs(ran_secs + ended_secs_ago);
+            recent_failures(&[Arc::new(view)], now)
+        };
+        assert_eq!(failed(315, 1).expect("it failed a second ago")["count"], 1);
+        assert!(failed(315, 301).is_none());
+        assert!(failed(0, 301).is_none());
+    }
 }

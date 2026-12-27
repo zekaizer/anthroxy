@@ -72,7 +72,6 @@ pub async fn smoke(
         status,
         content_type,
         body: received,
-        ttfb_ms,
         duration_ms,
         failure,
     } = answer(
@@ -91,17 +90,20 @@ pub async fn smoke(
     let mut scanner = UsageScanner::for_content_type(content_type.as_deref());
     scanner.feed(&received);
     let scan = scanner.finish();
-    let complete =
-        status.is_some_and(|status| status < 400) && failure.is_none() && scan.error.is_none();
+    let view = app.activity.find(id.as_str());
+    let error = failure
+        .or(scan.error)
+        .or_else(|| view.as_ref()?.error.clone());
+    let complete = status.is_some_and(|status| status < 400) && error.is_none();
+    let ttfb_ms = view.as_ref().and_then(|v| v.ttfb_ms);
     let speed = generation(
         ask.stream,
         complete,
         ttfb_ms,
         Some(duration_ms),
-        scan.usage.map(|usage| usage.output),
+        scan.usage.and_then(|usage| usage.output),
     )
     .map(Generation::tokens_per_second);
-    let view = app.activity.find(id.as_str());
     live(&json!({
         "request_id": id.as_str(),
         "model": ask.model,
@@ -112,7 +114,7 @@ pub async fn smoke(
         "output_tokens_per_second": speed,
         "text": answer_text(&received, events),
         "usage": scan.usage,
-        "error": failure.or(scan.error),
+        "error": error,
         "backend": view.as_ref().and_then(|v| v.backend.clone()),
         "upstream_model": view.as_ref().and_then(|v| v.upstream_model.clone()),
         "hints": view.map(|v| v.hints).unwrap_or_default(),
@@ -139,7 +141,6 @@ struct Answer {
     status: Option<u16>,
     content_type: Option<String>,
     body: Vec<u8>,
-    ttfb_ms: Option<u64>,
     duration_ms: u64,
     failure: Option<String>,
 }
@@ -158,7 +159,6 @@ async fn answer(
     let mut status = None;
     let mut content_type = None;
     let mut received = Vec::new();
-    let mut ttfb_ms = None;
     let mut failure = None;
     let whole = async {
         let response = proxy::serve(snapshot, id, request, exchange, body_timeout).await;
@@ -173,7 +173,6 @@ async fn answer(
             match frame {
                 Ok(frame) => {
                     if let Some(data) = frame.data_ref() {
-                        ttfb_ms.get_or_insert(started.elapsed().as_millis() as u64);
                         if received.len() + data.len() > MAX_BUFFERED_BYTES {
                             failure = Some(format!("answer exceeds {MAX_BUFFERED_BYTES} bytes"));
                             break;
@@ -198,7 +197,6 @@ async fn answer(
         status,
         content_type,
         body: received,
-        ttfb_ms,
         duration_ms: started.elapsed().as_millis() as u64,
         failure,
     }

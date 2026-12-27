@@ -57,9 +57,10 @@ connect_timeout = "10s"
 # Non-stream: the whole response after connect. Longer than a stream's first
 # byte because the backend holds the body until generation finishes.
 non_stream_timeout = "15m"
-# Stream: until the first body byte (queue + prefill).
+# Stream: silence until the model's first output (queue + prefill). A message
+# opening or a keep-alive is not output; each one restarts the wait.
 stream_first_byte_timeout = "5m"
-# Stream: silence between subsequent chunks; resets on each chunk.
+# Stream: silence after the first output; resets on each chunk.
 stream_idle_timeout = "60s"
 # Extra attempts after a connection failure (never after a timeout, never once
 # the response has started).

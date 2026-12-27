@@ -43,7 +43,7 @@ fn a_long_path_is_kept_cut() {
     assert_eq!(activity.in_flight()[0].path.chars().count(), 201);
 }
 
-const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9,\"cache_read_input_tokens\":90,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n";
+const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9,\"cache_read_input_tokens\":90,\"output_tokens\":1}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\"}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 #[tokio::test]
 async fn a_streamed_exchange_moves_from_in_flight_to_recent_with_its_usage() {
@@ -92,8 +92,8 @@ async fn a_streamed_exchange_moves_from_in_flight_to_recent_with_its_usage() {
     assert_eq!(
         view.usage,
         Some(TokenUsage {
-            input: 9,
-            output: 5,
+            input: Some(9),
+            output: Some(5),
             cache_read: 90,
             cache_creation: 0,
             cache_reported: true,
@@ -107,6 +107,59 @@ async fn a_streamed_exchange_moves_from_in_flight_to_recent_with_its_usage() {
     assert!(
         activity.names().is_empty(),
         "an alias is a configured name, not a tally entry"
+    );
+}
+
+/// Tracks a 200 body of `content_type` whose parts arrive 40 ms apart.
+async fn timed(content_type: &str, parts: &[&str]) -> Arc<ExchangeView> {
+    let activity = Activity::new();
+    let exchange = begin(&activity, "rtr_t");
+    routed(&exchange, Match::Exact);
+    exchange.responded(200, 1, false, Duration::ZERO);
+    let parts: Vec<Bytes> = parts
+        .iter()
+        .map(|part| Bytes::from(part.to_string()))
+        .collect();
+    let body = futures_util::stream::iter(parts).then(|part| async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        Ok(part)
+    });
+    exchange
+        .track(Box::pin(body), Some(content_type))
+        .for_each(|_| async {})
+        .await;
+    activity.recent()[0].clone()
+}
+
+#[tokio::test]
+async fn an_event_stream_is_timed_to_its_first_content() {
+    let start = "data: {\"type\":\"message_start\",\"message\":{}}\n\n";
+    let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
+    let comment = ": keep-alive\n\n";
+    let empty = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+    let quiet = [start, ping, comment, empty];
+    let stop = "data: {\"type\":\"message_stop\"}\n\n";
+    for content in [
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"name\":\"Read\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n",
+    ] {
+        let parts = [&quiet[..], &[content, content, stop]].concat();
+        let view = timed("text/event-stream", &parts).await;
+        let (ttfb, duration) = (view.ttfb_ms.unwrap(), view.duration_ms.unwrap());
+        assert!(ttfb >= 200, "the fifth part is the first content: {ttfb}");
+        assert!(
+            duration >= ttfb + 80,
+            "a later content leaves it: {ttfb} {duration}"
+        );
+    }
+    let view = timed("text/event-stream", &quiet).await;
+    assert_eq!(view.ttfb_ms, None, "nothing was generated");
+
+    let view = timed("application/json", &["{\"type\":", "\"message\"}"]).await;
+    let (ttfb, duration) = (view.ttfb_ms.unwrap(), view.duration_ms.unwrap());
+    assert!(
+        duration >= ttfb + 40,
+        "a document's first byte: {ttfb} {duration}"
     );
 }
 
@@ -143,6 +196,31 @@ async fn a_stream_the_client_leaves_or_that_fails_is_recorded_as_such() {
     let view = activity.find("rtr_broken").unwrap();
     assert_eq!(view.outcome, Some(Outcome::Error));
     assert_eq!(view.error.as_deref(), Some("connection reset"));
+}
+
+#[tokio::test]
+async fn a_stream_in_flight_says_when_its_last_bytes_came() {
+    let activity = Activity::new();
+    let exchange = begin(&activity, "rtr_slow");
+    exchange.responded(200, 1, false, Duration::ZERO);
+    let mut tracked = exchange.track(
+        futures_util::stream::iter(vec![
+            Ok(Bytes::from_static(b"data: {}\n\n")),
+            Ok(Bytes::from_static(b"data: {}\n\n")),
+        ])
+        .chain(futures_util::stream::pending()),
+        Some("text/event-stream"),
+    );
+    let last_byte = || activity.in_flight()[0].last_byte_at;
+    assert_eq!(last_byte(), None, "nothing came yet");
+
+    let _ = tracked.next().await;
+    let first = last_byte();
+    assert!(first >= Some(activity.in_flight()[0].received_at));
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let _ = tracked.next().await;
+    assert!(last_byte() > first, "every chunk moves it");
 }
 
 #[tokio::test]
@@ -195,9 +273,13 @@ fn an_exchange_the_client_is_to_send_another_way_is_no_error() {
 #[test]
 fn router_failures_upstream_errors_and_buffered_bodies() {
     let activity = Activity::new();
+    let hint = Hint {
+        summary: "do this".into(),
+        snippet: None,
+    };
     let exchange = begin(&activity, "rtr_404");
     exchange.requested("ghost", false, None);
-    exchange.unrouted("ghost");
+    exchange.unrouted("ghost", hint.clone());
     exchange.fail(404, "model `ghost` is not served".into());
     let view = activity.find("rtr_404").unwrap();
     assert_eq!(
@@ -208,6 +290,7 @@ fn router_failures_upstream_errors_and_buffered_bodies() {
             Some("model `ghost` is not served")
         )
     );
+    assert_eq!(view.hints, std::slice::from_ref(&hint));
     assert!(view.duration_ms.is_some());
 
     let exchange = begin(&activity, "rtr_400");
@@ -217,10 +300,6 @@ fn router_failures_upstream_errors_and_buffered_bodies() {
         "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"bad\"}},\"pad\":\"{}\"}}",
         "x".repeat(ERROR_BODY_BYTES)
     );
-    let hint = Hint {
-        summary: "drop it".into(),
-        snippet: None,
-    };
     exchange.upstream_error(body.as_bytes(), vec![hint.clone()]);
     exchange.finish_body(400, body.as_bytes(), Some("application/json"));
     let view = activity.find("rtr_400").unwrap();
@@ -235,12 +314,12 @@ fn router_failures_upstream_errors_and_buffered_bodies() {
     exchange.responded(200, 1, false, Duration::ZERO);
     exchange.finish_body(
         200,
-        br#"{"type":"message","usage":{"input_tokens":1,"output_tokens":2}}"#,
+        br#"{"type":"message","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#,
         Some("application/json"),
     );
     let view = activity.find("rtr_doc").unwrap();
     assert_eq!(view.outcome, Some(Outcome::Complete));
-    assert_eq!(view.usage.map(|u| u.output), Some(2));
+    assert_eq!(view.usage.and_then(|u| u.output), Some(2));
     assert!(view.ttfb_ms.is_some());
 
     let recent: Vec<String> = activity.recent().iter().map(|v| v.id.clone()).collect();
@@ -264,7 +343,13 @@ fn unknown_and_defaulted_names_are_tallied_within_bounds() {
     let activity = Activity::new();
     for _ in 0..3 {
         let exchange = begin(&activity, "rtr_u");
-        exchange.unrouted("ghost");
+        exchange.unrouted(
+            "ghost",
+            Hint {
+                summary: "alias it".into(),
+                snippet: None,
+            },
+        );
         exchange.fail(404, "x".into());
     }
     let exchange = begin(&activity, "rtr_d");

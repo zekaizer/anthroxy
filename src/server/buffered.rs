@@ -12,13 +12,14 @@ use crate::upstream::{BodyError, UpstreamError, UpstreamResponse};
 /// buffered without bound.
 pub const MAX_BUFFERED_BYTES: usize = 16 * 1024 * 1024;
 
-/// The whole body, recorded as received; a body that breaks off or outgrows
-/// [`MAX_BUFFERED_BYTES`] is recorded as the upstream failure it is. The
-/// caller logs the outcome.
+/// The whole body, handed to `recorder` as received. The caller finishes the
+/// recorder once it knows what became of the body, and logs the outcome; a
+/// body that breaks off or outgrows [`MAX_BUFFERED_BYTES`] is finished here as
+/// the upstream failure it is.
 pub async fn read_all(
     upstream: UpstreamResponse,
     backend: &str,
-    recorder: Option<Recorder>,
+    recorder: &mut Option<Recorder>,
 ) -> Result<Bytes, RouterError> {
     use futures_util::StreamExt;
     let mut stream = upstream.bytes_stream();
@@ -57,12 +58,12 @@ pub async fn read_all(
     match read {
         Ok(raw) => {
             if let Some(recorder) = recorder {
-                recorder.finish_with_body(&raw);
+                recorder.body(&raw);
             }
             Ok(raw)
         }
         Err(error) => {
-            if let Some(recorder) = recorder {
+            if let Some(recorder) = recorder.take() {
                 recorder.finish(&RelayOutcome::UpstreamError(error.to_string()));
             }
             Err(error.into())

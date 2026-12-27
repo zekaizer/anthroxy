@@ -1,11 +1,14 @@
-//! Configuration hints read out of an upstream error body: the fixes an
-//! operator would otherwise find by reading the message and the README.
+//! Configuration hints read out of an upstream error body or an unknown model
+//! name: the fixes an operator would otherwise find by reading the message and
+//! the README.
 
 use serde::Serialize;
 
 use crate::config::client_env::AUTO_COMPACT_FLOOR;
 use crate::config::{BackendKind, snippet};
 use crate::ir::FailureKind;
+use crate::routing::Route;
+use crate::text::{cut, short};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hint {
@@ -70,19 +73,7 @@ pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
             snippet: Some("images = false".to_owned()),
         });
     }
-    let lower = failure.body.to_ascii_lowercase();
-    if failure.status == 404
-        && lower.contains("model")
-        && (lower.contains("does not exist") || lower.contains("not found"))
-    {
-        hints.push(Hint {
-            summary: format!(
-                "backend `{}` does not know the model `{}`; compare upstream_model with the backend's model list (Probe, or `anthroxy check`)",
-                failure.backend, failure.upstream_model
-            ),
-            snippet: None,
-        });
-    }
+    hints.extend(missing_model_hint(failure));
     if matches!(failure.status, 401 | 403) {
         hints.push(Hint {
             summary: format!(
@@ -93,6 +84,108 @@ pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
         });
     }
     hints
+}
+
+/// The hint for a model the backend, or a server behind it, does not have.
+/// `upstream_model` is at fault only when the body refuses that very name: a
+/// gateway passes on the refusal of the server behind it.
+fn missing_model_hint(failure: &UpstreamFailure<'_>) -> Option<Hint> {
+    let backend = failure.backend;
+    let compare =
+        "compare upstream_model with the backend's model list (Probe, or `anthroxy check`)";
+    let body = failure.body.replace("\\\"", "\"");
+    let lower = body.to_ascii_lowercase();
+    let summary = match missing_model(failure.status, &body) {
+        Some(name) if name == failure.upstream_model => {
+            format!("backend `{backend}` does not know the model `{name}`; {compare}")
+        }
+        Some(name) => format!(
+            "a server behind backend `{backend}` does not know the model `{}`; correct what `{backend}` maps `{}` to, which is what this router asks it for",
+            short(name),
+            failure.upstream_model
+        ),
+        None if failure.status == 404
+            && lower.contains("model")
+            && (lower.contains("does not exist") || lower.contains("not found")) =>
+        {
+            format!(
+                "backend `{backend}` says that a model is missing, without saying which; {compare}"
+            )
+        }
+        None => return None,
+    };
+    Some(Hint {
+        summary,
+        snippet: None,
+    })
+}
+
+/// The model an error body says is not there.
+fn missing_model(status: u16, body: &str) -> Option<&str> {
+    // LiteLLM, as a 400: `Invalid model name passed in model=<name>. Call ...`.
+    if let Some((_, rest)) = body.split_once("Invalid model name passed in model=") {
+        return rest.split(['"', ' ']).next()?.strip_suffix('.');
+    }
+    if status != 404 {
+        return None;
+    }
+    // vLLM: "The model `<name>` does not exist"; Ollama: `model '<name>' not
+    // found`.
+    [" does not exist", " not found"]
+        .into_iter()
+        .flat_map(|marker| body.match_indices(marker))
+        .find_map(|(at, _)| {
+            let quoted = &body[..at];
+            let quote = quoted.chars().next_back().filter(|c| "`'\"".contains(*c))?;
+            let (before, name) = quoted[..quoted.len() - 1].rsplit_once(quote)?;
+            before
+                .as_bytes()
+                .last_chunk()
+                .is_some_and(|word: &[u8; 6]| word.eq_ignore_ascii_case(b"model "))
+                .then_some(name)
+        })
+}
+
+/// How to have `model`, which none of `routes` serves, served. Which model
+/// takes the name is a guess unless there is only one, so only then is there a
+/// fragment.
+pub fn unknown_model(model: &str, routes: &[Route]) -> Hint {
+    // A name that is blank, or that the message cannot show whole, is not one
+    // to configure.
+    if cut(model, 200) != model || model.trim().is_empty() {
+        return Hint {
+            summary: format!(
+                "`{}` is not a model name to configure; change it in the client",
+                short(model)
+            ),
+            snippet: None,
+        };
+    }
+    let quoted = snippet::string(model);
+    let every = "`routing.default_model` serves every unknown name";
+    match routes {
+        [route] => {
+            let mut aliases = route.aliases.clone();
+            aliases.push(model.to_owned());
+            Hint {
+                summary: format!(
+                    "to have `{}` serve this name, add {quoted} to its `aliases`; {every}",
+                    route.id
+                ),
+                snippet: Some(format!(
+                    "# in the [[models]] entry with id = {}\naliases = {}",
+                    snippet::string(&route.id),
+                    snippet::string_array(&aliases)
+                )),
+            }
+        }
+        _ => Hint {
+            summary: format!(
+                "to have this name served, add {quoted} to `aliases` on the [[models]] entry that should take it; {every}"
+            ),
+            snippet: None,
+        },
+    }
 }
 
 /// Fields a hint names at most; an error body can list any number.
@@ -479,6 +572,68 @@ drop_fields = ["metadata.user_id", "context_management", "metadata.trace"]"#]
             hints[0].summary.contains("anthroxy credential vllm"),
             "{hints:?}"
         );
+    }
+
+    /// The one hint for `body`, answered by a backend `litellm` asked for
+    /// `upstream_model`.
+    fn model_hint(status: u16, body: &str, upstream_model: &str) -> String {
+        let hints = hints(&UpstreamFailure {
+            backend: "litellm",
+            upstream_model,
+            ..failure(status, body, &[])
+        });
+        assert_eq!(hints.len(), 1, "{hints:?}");
+        hints[0].summary.clone()
+    }
+
+    #[test]
+    fn a_model_missing_behind_the_backend_is_not_blamed_on_upstream_model() {
+        // LiteLLM 1.115.1 in front of vLLM. It knows `lite-gone`, and names it
+        // further on.
+        let body = r#"{"type":"error","error":{"type":"not_found_error","message":"litellm.NotFoundError: NotFoundError: Hosted_vllmException - The model `no-such` does not exist. Valid aliases: qwen, lite-up.\n\nLiteLLM: model group 'lite-gone' failed with the error above and no fallback model group was found for it, so the request was not retried on another model. Fallbacks are configured for: lite-dead. Add a fallbacks entry for that model group (Router fallbacks or proxy router_settings.fallbacks) to retry on another model."}}"#;
+        let summary = model_hint(404, body, "lite-gone");
+        assert!(summary.contains("`no-such`"), "{summary}");
+        assert!(summary.contains("behind backend `litellm`"), "{summary}");
+        assert!(!summary.contains("compare upstream_model"), "{summary}");
+    }
+
+    #[test]
+    fn a_model_litellm_does_not_know_is_hinted_at_whatever_the_status() {
+        for body in [
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"anthropic_messages: Invalid model name passed in model=nope. Call `/v1/models` to view available models for your key.","provider_specific_fields":{"error":"anthropic_messages: Invalid model name passed in model=nope. Call `/v1/models` to view available models for your key."}}}"#,
+            r#"{"error":{"message":"/chat/completions: Invalid model name passed in model=nope. Call `/v1/models` to view available models for your key.","type":"invalid_request_error","param":null,"code":"400","provider_specific_fields":{"error":"/chat/completions: Invalid model name passed in model=nope. Call `/v1/models` to view available models for your key."}}}"#,
+        ] {
+            let summary = model_hint(400, body, "nope");
+            assert!(
+                summary.contains("backend `litellm` does not know the model `nope`"),
+                "{summary}"
+            );
+            let dotted = body.replace("model=nope", "model=Qwen/Qwen3.5-32B");
+            let summary = model_hint(400, &dotted, "Qwen/Qwen3.5-32B");
+            assert!(summary.contains("does not know the model `Qwen/Qwen3.5-32B`"));
+        }
+    }
+
+    #[test]
+    fn the_name_is_read_in_any_quotes_and_a_body_without_one_names_nothing() {
+        for body in [
+            r#"{"error":"model \"llama9\" not found, try pulling it first"}"#,
+            r#"{"error":{"message":"model 'llama9' not found","type":"api_error"}}"#,
+        ] {
+            let summary = model_hint(404, body, "llama9");
+            assert!(
+                summary.contains("does not know the model `llama9`"),
+                "{summary}"
+            );
+        }
+        let summary = model_hint(404, r#"{"error":"model not found"}"#, "llama9");
+        assert!(
+            !summary.contains("llama9") && summary.contains("upstream_model"),
+            "{summary}"
+        );
+        let long = format!("The model `{}` does not exist.", "x\n".repeat(4000));
+        let summary = model_hint(404, &long, "llama9");
+        assert!(summary.len() < 400 && !summary.contains('\n'), "{summary}");
     }
 
     #[test]
