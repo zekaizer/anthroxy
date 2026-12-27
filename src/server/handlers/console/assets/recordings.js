@@ -26,6 +26,8 @@ const MARKS = 200;
 const ROUTER_LABEL = /^Images? from tool call \S+:$/;
 /// How a recorded outcome that failed upstream begins.
 const UPSTREAM_ERROR = "upstream_error:";
+/// Why a recording has no end though nothing is writing it.
+const CUT_OFF = "the router went down first";
 /// What a row says of a request that asked for no stream; most ask for one.
 const WHOLE = "whole response";
 
@@ -115,7 +117,7 @@ function recordings(view, opened) {
   const shown = () => {
     const needle = state.recordingsFilter.trim().toLowerCase();
     return data.entries.filter((e) => matchesFilter(needle, e, [e.name, e.prompt, e.step, e.model, e.upstream_model, e.backend, e.path,
-      e.stream === false ? WHOLE : null, recordedLabel(e)[0], upstreamReason(e) && e.outcome]));
+      e.stream === false ? WHOLE : null, recordedLabel(e)[0], upstreamReason(e) && e.outcome, failureReason(e)]));
   };
 
   /// Entries newest first as groups of attempts: a request Claude Code sent
@@ -457,7 +459,8 @@ function recordings(view, opened) {
     if (!list.isConnected) return;
     // A redraw rebuilds the rows and reads the open recording's files again,
     // so a poll that found nothing new leaves the page alone.
-    const signature = JSON.stringify(data);
+    // The router's start is part of it: what was in progress before is not.
+    const signature = JSON.stringify([state.status?.started_at, data]);
     if (signature === drawn) return;
     drawn = signature;
     // Numbered before the filter leaves any out, so it can name them all.
@@ -508,7 +511,7 @@ function recordings(view, opened) {
   /// what makes it worth re-reading.
   const openIsRunning = () => {
     const entry = opened && data ? data.entries.find((e) => e.name === opened) : null;
-    return Boolean(entry) && !entry.outcome && !entry.unreadable;
+    return Boolean(entry) && beingWritten(entry);
   };
   /// Reads the list for the steps alone; false when there is nothing to show
   /// for it.
@@ -535,12 +538,27 @@ function recordings(view, opened) {
   // open recording still being written. Only its summary and body are drawn
   // again; the full redraw waits for the end, where it settles the result and
   // the sizes for good.
+  let followed = null;
   every(1000, async () => {
-    if (!openIsRunning() || !await reread()) return;
+    if (!openIsRunning()) {
+      // The router that wrote it went down, which no reading of the list says.
+      if (opened && followed === opened) poll();
+      followed = null;
+      return;
+    }
+    followed = opened;
+    if (!await reread()) return;
     if (openIsRunning()) await live?.refresh(data.entries.find((e) => e.name === opened).files);
     else poll();
   });
   return open;
+}
+
+/// Whether the router is still writing a recording. One that began before the
+/// router did and has no end gets none: the router it ran in went down.
+function beingWritten(m) {
+  return !m.outcome && !m.unreadable
+    && !(state.status && new Date(m.at || m.received_at) < new Date(state.status.started_at));
 }
 
 /// How a recording ended: a relay that finished still failed the request when
@@ -552,7 +570,7 @@ function recordedOutcome(m) {
 /// The badge's wording, which the filter matches as well, and its kind.
 function recordedLabel(m) {
   if (m.unreadable) return ["unreadable", "warn"];
-  if (!m.outcome) return ["in progress", "info"];
+  if (!m.outcome) return beingWritten(m) ? ["in progress", "info"] : ["cut off", "err"];
   if (m.outcome.startsWith(UPSTREAM_ERROR)) return ["error", "err"];
   if (m.outcome === "client_disconnected") return ["client left", "warn"];
   if (m.status >= 400) return ["error", "err"];
@@ -560,16 +578,22 @@ function recordedLabel(m) {
   return [m.outcome, "err"];
 }
 
-/// The badge, plus an upstream failure's reason on one line; the open
-/// recording has it in full.
+/// The badge, plus the reason for a failure on one line; the open recording
+/// has it in full.
 function entryOutcome(e) {
-  const reason = upstreamReason(e);
+  const reason = failureReason(e);
   return [recordedOutcome(e), reason ? h("div", { class: "sub one-line", title: reason }, reason) : null];
 }
 
 /// Why the upstream failed, for a recording that ended so.
 function upstreamReason(m) {
   return m.outcome?.startsWith(UPSTREAM_ERROR) ? m.outcome.slice(UPSTREAM_ERROR.length).trim() : null;
+}
+
+/// Why the exchange failed, where its recording says; null otherwise.
+function failureReason(m) {
+  if (!m.outcome) return m.unreadable || beingWritten(m) ? null : CUT_OFF;
+  return upstreamReason(m);
 }
 
 /// What the entry sends: the prompt for the request that opens a turn, what
@@ -826,6 +850,7 @@ function summaryFacts(exchange, redraw) {
     m.session ? fact("Session", sessionFact(m.session)) : null,
     fact("Route", [h("span", { class: "mono" }, route.join(" ")), ` on ${m.backend}`]),
     fact("Result", [statusBadge(m.status), " ", recordedOutcome(m), m.outcome && m.outcome !== "complete" ? ` ${m.outcome}` : "",
+      m.outcome || beingWritten(m) ? "" : ` ${CUT_OFF}`,
       m.attempts > 1 ? `, ${m.attempts} attempts` : "",
       m.latency_ms !== undefined ? `, headers ${fmt.ms(m.latency_ms)}` : "",
       m.duration_ms !== undefined ? `, total ${fmt.ms(m.duration_ms)}` : ""]),
@@ -833,7 +858,7 @@ function summaryFacts(exchange, redraw) {
     usage ? fact("Tokens", usage) : null,
     usage ? cacheFact(response.usage) : null,
     // Its lines stand before their counts do, so that these move nothing.
-    usage || heavy || m.outcome ? null : [
+    usage || heavy || !beingWritten(m) ? null : [
       fact("Tokens", h("span", { class: "muted" }, "not reported yet")),
       fact("Prompt cache", h("span", { class: "muted" }, "not reported yet"))],
     heavy ? fact("Tokens", countTokens(exchange, redraw)) : null);
@@ -872,9 +897,12 @@ function rawView(exchange, file) {
 
 function missingFile(exchange) {
   if (state.recordingPart === "response") {
-    return banner(exchange.meta && !exchange.meta.outcome
-      ? "The backend has answered nothing yet: the exchange is in flight."
-      : "No response was recorded: the client left before the headers, or the file was pruned.", "info");
+    if (exchange.meta && !exchange.meta.outcome) {
+      return banner(beingWritten(exchange.meta)
+        ? "The backend has answered nothing yet: the exchange is in flight."
+        : `No response was recorded: ${CUT_OFF}.`, "info");
+    }
+    return banner("No response was recorded: the client left before the headers, or the file was pruned.", "info");
   }
   return banner(`Recording ${exchange.name} has no ${state.recordingPart} file: it was deleted, pruned after its retention, or never written.`, "info");
 }
