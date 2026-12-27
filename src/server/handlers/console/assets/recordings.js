@@ -1348,7 +1348,7 @@ function blockView(b, ctx) {
         h("div", { class: "block-head" }, badge("tool call", "info"), h("strong", { class: "mono" }, marked(b.name || "?", needle)),
           h("span", { class: "mono muted" }, marked(b.id, needle)), cache,
           result !== undefined ? h("button", { type: "button", class: "link small", onclick: () => ctx.reveal(result) }, `result in #${result}`) : null),
-        typeof b.input === "string" ? capPre(b.input, needle) : jsonPre(b.input, needle));
+        inputView(b.input, needle));
     }
     case "tool_result": {
       const call = ctx.calls.get(b.id);
@@ -1366,6 +1366,18 @@ function blockView(b, ctx) {
     default:
       return h("div", { class: "block" }, h("div", { class: "block-head" }, tag(b.type), cache), jsonPre(b.raw, needle));
   }
+}
+
+/// A call's input field by field, text as it was sent rather than escaped
+/// into JSON: a script or a file's content reads and copies as itself.
+function inputView(input, needle) {
+  if (typeof input === "string") return capPre(input, needle);
+  const fields = input && typeof input === "object" && !Array.isArray(input) ? Object.entries(input) : [];
+  if (!fields.length) return jsonPre(input, needle);
+  return h("dl", { class: "facts" }, fields.map(([name, value]) => fact(h("span", { class: "mono" }, name),
+    typeof value !== "string" || !value ? h("span", { class: "mono" }, jsonValue(value, needle))
+      : value.includes("\n") ? capPre(value, needle)
+      : capBlock((text) => h("div", { class: "text mono" }, marked(text, needle)), value, needle))));
 }
 
 /// Past this a stretch of text is folded behind a control: one file a tool
