@@ -155,7 +155,8 @@ impl UsageScanner {
             }
             Body::Document(Some(bytes)) => {
                 if let Ok(document) = serde_json::from_slice::<Value>(&bytes) {
-                    if document.get("type").and_then(Value::as_str) == Some("error") {
+                    // vLLM leaves the outer `type` out of a validation error.
+                    if document.get("error").is_some_and(|error| !error.is_null()) {
                         self.error = error_text(&document);
                     } else {
                         self.overlay(document.get("usage"), true);
@@ -272,7 +273,10 @@ fn error_text(document: &Value) -> Option<String> {
     match (kind, message) {
         (Some(kind), Some(message)) => Some(format!("{kind}: {message}")),
         (None, Some(text)) | (Some(text), None) => Some(text.to_owned()),
-        (None, None) => Some(error.to_string()),
+        (None, None) => Some(match error.as_str() {
+            Some(text) => text.to_owned(),
+            None => error.to_string(),
+        }),
     }
 }
 
@@ -603,6 +607,25 @@ mod tests {
         let scan = super::tests::scan(None, &[error]);
         assert_eq!(scan.error.as_deref(), Some("invalid_request_error: bad"));
         assert_eq!(scan.usage, None);
+    }
+
+    #[test]
+    fn an_error_document_need_not_say_it_is_one() {
+        // vLLM's validation errors on `/v1/messages`.
+        let vllm = br#"{"error":{"message":"1 validation error:\n  tool type","type":"Bad Request","param":"body.tools.0","code":400}}"#;
+        assert_eq!(
+            scan(JSON, &[vllm]).error.as_deref(),
+            Some("Bad Request: 1 validation error:\n  tool type")
+        );
+        let bare = br#"{"error":"model not found"}"#;
+        assert_eq!(
+            scan(JSON, &[bare]).error.as_deref(),
+            Some("model not found")
+        );
+        let message = br#"{"type":"message","content":[],"error":null,"stop_reason":"end_turn"}"#;
+        let scan = scan(JSON, &[message]);
+        assert_eq!(scan.error, None);
+        assert_eq!(scan.stop_reason.as_deref(), Some("end_turn"));
     }
 
     #[test]
