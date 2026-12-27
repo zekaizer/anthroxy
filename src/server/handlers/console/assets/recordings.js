@@ -481,7 +481,7 @@ function recordings(view, opened) {
   // the sizes for good.
   every(1000, async () => {
     if (!openIsRunning() || !await reread()) return;
-    if (openIsRunning()) await live?.refresh();
+    if (openIsRunning()) await live?.refresh(data.entries.find((e) => e.name === opened).files);
     else poll();
   });
   return open;
@@ -600,11 +600,10 @@ async function inspect(target, name, files, steps, listed) {
     state.inspected = name;
   }
   await guarded(target, async () => {
-    const responses = (files || RESPONSE_FILES).filter((file) => file.startsWith("response."));
     const [meta, request, response] = await Promise.all([
       recordedFile(name, "meta.json"),
       recordedFile(name, "request.json"),
-      firstRecordedFile(name, responses),
+      recordedResponse(name, files),
     ]);
     const close = h("button", { type: "button", class: "small", onclick: () => go("recordings") }, "Back to the list");
     if (!meta && !request && !response) {
@@ -666,8 +665,9 @@ async function inspect(target, name, files, steps, listed) {
     live = {
       name,
       parsed: exchange.parsed,
-      refresh: async () => {
-        const grown = await firstRecordedFile(name, responses);
+      // `files` are its files now: a response has none before its headers.
+      refresh: async (files) => {
+        const grown = await recordedResponse(name, files);
         if (!grown || grown.text === exchange.files.response?.text) return;
         exchange.files.response = grown;
         delete exchange.parsed.response;
@@ -699,9 +699,10 @@ function dialectOf(path, body) {
 
 const RESPONSE_FILES = ["response.json", "response.sse", "response.bin"];
 
-/// The first of `names` the entry holds, or null.
-async function firstRecordedFile(name, names) {
-  for (const file of names) {
+/// The entry's response, or null. `files` are the ones listed for it; without
+/// them every name is tried.
+async function recordedResponse(name, files) {
+  for (const file of (files || RESPONSE_FILES).filter((file) => file.startsWith("response."))) {
     const found = await recordedFile(name, file);
     if (found) return found;
   }
@@ -776,7 +777,11 @@ function summaryFacts(exchange, redraw) {
     line("Size", `request ${fmt.bytes(exchange.files.request ? exchange.files.request.bytes : null)}, response ${fmt.bytes(m.response_bytes)}`),
     usage ? line("Tokens", usage) : null,
     usage ? cacheFact(response.usage) : null,
-    heavy ? fact("Tokens", countTokens(exchange, redraw)) : null);
+    // Its lines stand before their counts do, so that these move nothing.
+    usage || heavy || m.outcome ? null : [
+      line("Tokens", h("span", { class: "muted" }, "not reported yet")),
+      line("Prompt cache", h("span", { class: "muted" }, "not reported yet"))],
+    heavy ? line("Tokens", countTokens(exchange, redraw)) : null);
 }
 
 /// Folding a recorded stream costs a JSON.parse per event. Past
@@ -812,7 +817,9 @@ function rawView(exchange, file) {
 
 function missingFile(exchange) {
   if (state.recordingPart === "response") {
-    return banner("No response was recorded: the exchange is in flight, the client left before the headers, or the file was pruned.", "info");
+    return banner(exchange.meta && !exchange.meta.outcome
+      ? "The backend has answered nothing yet: the exchange is in flight."
+      : "No response was recorded: the client left before the headers, or the file was pruned.", "info");
   }
   return banner(`Recording ${exchange.name} has no ${state.recordingPart} file: it was deleted, pruned after its retention, or never written.`, "info");
 }
