@@ -27,6 +27,11 @@
   --control-h: 30px;
   --control-h-sm: 24px;
 
+  /* The sticky header's height, which app.js keeps at what it measures, and
+     where content below it starts. */
+  --header-h: 0px;
+  --page-top: calc(var(--header-h) + var(--space-3));
+
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
   --bg: #f6f7f9;
@@ -105,6 +110,8 @@ html, body {
   color: var(--text);
   font: var(--text-md)/var(--leading-normal) system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
+
+html { scroll-padding-top: var(--page-top); }
 
 .boot { padding: var(--space-6) var(--space-4); color: var(--muted); }
 
@@ -195,6 +202,9 @@ header.top {
   border-bottom: 1px solid var(--line);
   box-shadow: var(--elev-1);
 }
+/* The page's scroll padding is for what lies below the header: focus moving
+   into the header itself would otherwise scroll the page up to clear it. */
+header.top button { scroll-margin-top: calc(-1 * var(--page-top)); }
 .top-row {
   display: flex;
   flex-wrap: wrap;
@@ -242,7 +252,6 @@ main {
 }
 
 section.panel {
-  scroll-margin-top: 5.5rem;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -279,7 +288,7 @@ h3 { font-size: var(--text-md); margin: var(--space-4) 0 var(--space-2); }
 .master > .detail > section.panel { margin-bottom: 0; box-shadow: var(--elev-2); }
 /* Beside the list, the detail stays in view under the header wherever the
    list is scrolled to, and scrolls on its own when it is the taller. */
-.master.open > .detail { position: sticky; top: 5.5rem; max-height: calc(100vh - 5.5rem - var(--space-4)); overflow-y: auto; }
+.master.open > .detail { position: sticky; top: var(--page-top); max-height: calc(100vh - var(--page-top) - var(--space-4)); overflow-y: auto; }
 
 /* What is running, when anything is: one line while the router is idle. */
 .strip { margin-bottom: var(--space-4); }
@@ -579,7 +588,7 @@ figure.chart figcaption { display: flex; flex-wrap: wrap; align-items: baseline;
 details > summary { cursor: pointer; color: var(--muted); }
 
 .inspect { display: grid; grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
-.section-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 6rem; }
+.section-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: var(--page-top); }
 .section-nav button { display: grid; grid-template-columns: 1fr auto; gap: 2px var(--space-2); text-align: left; border-color: transparent; background: none; height: auto; padding: var(--space-1) var(--space-2); }
 .section-nav button[aria-current="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
 .section-nav button.empty { opacity: 0.55; }
@@ -589,7 +598,6 @@ details > summary { cursor: pointer; color: var(--muted); }
 .section-nav .bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .section-nav .bar span { display: block; height: 100%; background: var(--accent); }
 .section-body { min-width: 0; }
-.inspector { scroll-margin-top: 5.5rem; }
 td.prompt-cell { min-width: 16rem; }
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .prompt { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 var(--radius-md) var(--radius-md) 0; padding: var(--space-2) var(--space-3); }

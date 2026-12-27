@@ -898,6 +898,9 @@ async function renderShell() {
     focusTabAfterRoute = true;
     go(TABS[next][0]);
   });
+  // What the page scrolls to must land below the header, which wraps into
+  // more lines as the window narrows.
+  new ResizeObserver(() => document.documentElement.style.setProperty("--header-h", `${top.offsetHeight}px`)).observe(top);
   const main = h("main", { id: "view", role: "tabpanel" });
   root.replaceChildren(top, main);
   // Tabs read the model list from the first status, so it comes first.
