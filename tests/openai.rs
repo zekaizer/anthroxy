@@ -444,7 +444,10 @@ async fn mid_stream_drop_yields_error_event() {
     assert_eq!(last, "error", "{text}");
     assert_eq!(data["error"]["type"], "api_error");
     let message = data["error"]["message"].as_str().unwrap();
-    assert!(message.starts_with("[backend mock]"), "{message}");
+    assert_eq!(
+        message,
+        "[backend mock] connection lost mid-stream: error decoding response body"
+    );
     assert!(all.iter().filter(|(e, _)| e == "error").count() == 1);
     assert!(
         all.iter()
@@ -558,7 +561,10 @@ async fn upstream_is_drained_after_an_error_event() {
     let entry = entry.expect("a finished body log entry");
     let meta: Value =
         serde_json::from_slice(&std::fs::read(entry.join("meta.json")).unwrap()).unwrap();
-    assert_eq!(meta["outcome"], "complete", "upstream was read to the end");
+    assert_eq!(
+        meta["outcome"], "upstream_error: api_error: overloaded",
+        "what the client was told"
+    );
     let recorded = std::fs::read_to_string(entry.join("response.sse")).unwrap();
     assert!(
         recorded.contains("after-the-error"),

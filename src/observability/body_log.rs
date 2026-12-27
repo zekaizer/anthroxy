@@ -533,11 +533,10 @@ impl Recorder {
         self.response_file = response_file(headers);
     }
 
-    /// Records a fully buffered body and finishes.
-    pub fn finish_with_body(mut self, body: &[u8]) {
+    /// Takes a fully buffered body, written when the record finishes.
+    pub fn body(&mut self, body: &[u8]) {
         self.response.extend_from_slice(body);
         self.response_bytes += body.len();
-        self.finish(&RelayOutcome::Complete);
     }
 
     /// A stream is worth watching while it runs, so what has arrived goes to

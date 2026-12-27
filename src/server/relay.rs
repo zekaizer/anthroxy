@@ -2,6 +2,7 @@
 //! the log and, when a body log is on, recording it.
 
 use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -11,13 +12,14 @@ use tokio::sync::watch;
 use tracing::Span;
 
 use crate::observability::Recorder;
+use crate::upstream::BodyError;
 
 /// How a relayed body ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelayOutcome {
     /// Upstream finished the body.
     Complete,
-    /// Upstream failed mid-body.
+    /// Upstream failed mid-body, or what it sent was or became a failure.
     UpstreamError(String),
     /// The client went away before the body finished.
     ClientDisconnected,
@@ -26,6 +28,12 @@ pub enum RelayOutcome {
 }
 
 impl RelayOutcome {
+    /// How a body read to its end went; `failure` is why the client got no
+    /// answer out of it.
+    pub fn read(failure: Option<String>) -> Self {
+        failure.map_or(RelayOutcome::Complete, RelayOutcome::UpstreamError)
+    }
+
     /// How a body dropped unfinished ended, given the stop's cut signal.
     pub fn dropped(cut: &watch::Receiver<bool>) -> Self {
         if *cut.borrow() {
@@ -36,8 +44,9 @@ impl RelayOutcome {
     }
 }
 
-/// Body stream that reports its end exactly once, including when dropped
-/// early.
+/// Body stream that logs its end exactly once, including when dropped early.
+/// The recording is finished on drop - what wraps the stream reads the last of
+/// it after the stream ended, and only then knows whether the exchange failed.
 pub struct Relay<S> {
     inner: S,
     span: Span,
@@ -47,18 +56,24 @@ pub struct Relay<S> {
     first_chunk: Option<Instant>,
     bytes: usize,
     chunks: usize,
-    finished: bool,
+    /// How the body ended, once it did.
+    outcome: Option<RelayOutcome>,
+    failure: Arc<OnceLock<String>>,
 }
 
 impl<S> Relay<S> {
     /// `started` is when the request arrived, for time-to-first-byte; `cut`
-    /// tells a stop's cut from a client that left.
+    /// tells a stop's cut from a client that left. `failure` is the exchange's
+    /// ([`Exchange::failure`](crate::activity::Exchange::failure)): a body the
+    /// backend broke off is put there, and what is there on drop is what the
+    /// recording ends with.
     pub fn new(
         inner: S,
         span: Span,
         started: Instant,
         recorder: Option<Recorder>,
         cut: watch::Receiver<bool>,
+        failure: Arc<OnceLock<String>>,
     ) -> Self {
         Self {
             inner,
@@ -69,7 +84,8 @@ impl<S> Relay<S> {
             first_chunk: None,
             bytes: 0,
             chunks: 0,
-            finished: false,
+            outcome: None,
+            failure,
         }
     }
 
@@ -91,10 +107,9 @@ impl<S> Relay<S> {
     }
 
     fn end(&mut self, outcome: RelayOutcome) {
-        if self.finished {
+        if self.outcome.is_some() {
             return;
         }
-        self.finished = true;
         let _guard = self.span.enter();
         let ttfb_ms = self
             .first_chunk
@@ -128,16 +143,13 @@ impl<S> Relay<S> {
                 "stop cut the response body before it finished"
             ),
         }
-        if let Some(recorder) = self.recorder.take() {
-            recorder.finish(&outcome);
-        }
+        self.outcome = Some(outcome);
     }
 }
 
-impl<S, E> Stream for Relay<S>
+impl<S> Stream for Relay<S>
 where
-    S: Stream<Item = Result<Bytes, E>> + Unpin,
-    E: std::fmt::Display,
+    S: Stream<Item = Result<Bytes, BodyError>> + Unpin,
 {
     type Item = Result<Bytes, std::io::Error>;
 
@@ -151,8 +163,9 @@ where
             }
             Poll::Ready(Some(Err(error))) => {
                 let text = error.to_string();
-                this.end(RelayOutcome::UpstreamError(text.clone()));
-                Poll::Ready(Some(Err(std::io::Error::other(text))))
+                let _ = this.failure.set(text.clone());
+                this.end(RelayOutcome::UpstreamError(text));
+                Poll::Ready(Some(Err(std::io::Error::other(error))))
             }
             Poll::Ready(None) => {
                 this.end(RelayOutcome::Complete);
@@ -164,7 +177,13 @@ where
 
 impl<S> Drop for Relay<S> {
     fn drop(&mut self) {
-        let outcome = RelayOutcome::dropped(&self.cut);
-        self.end(outcome);
+        self.end(RelayOutcome::dropped(&self.cut));
+        if let (Some(recorder), Some(ended)) = (self.recorder.take(), self.outcome.take()) {
+            let outcome = match self.failure.get() {
+                Some(failure) => RelayOutcome::UpstreamError(failure.clone()),
+                None => ended,
+            };
+            recorder.finish(&outcome);
+        }
     }
 }

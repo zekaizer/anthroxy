@@ -4,7 +4,7 @@
 pub(crate) const SESSION_ID: &str = "x-claude-code-session-id";
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use axum::Extension;
@@ -77,6 +77,7 @@ pub async fn serve(
         });
     }
     let cut = exchange.cut_signal();
+    let failure = exchange.failure();
     let mut exchange = Some(exchange);
     match handle(
         snapshot,
@@ -84,6 +85,7 @@ pub async fn serve(
         request,
         &mut exchange,
         cut,
+        failure,
         body_timeout,
     )
     .await
@@ -113,13 +115,15 @@ pub async fn serve(
 }
 
 /// `exchange` stays in place until a response body takes it; an error return
-/// leaves it for the caller to fail. `cut` goes to the recorder and the relay.
+/// leaves it for the caller to fail. `cut` goes to the recorder and the relay,
+/// `failure` to the relay.
 async fn handle(
     state: &Snapshot,
     request_id: &RequestId,
     request: Request,
     exchange: &mut Option<Exchange>,
     cut: tokio::sync::watch::Receiver<bool>,
+    failure: Arc<OnceLock<String>>,
     body_timeout: std::time::Duration,
 ) -> Result<Response, RouterError> {
     let started = Instant::now();
@@ -329,7 +333,7 @@ async fn handle(
         )
     });
 
-    let recorder = recorder.map(|mut recorder| {
+    let mut recorder = recorder.map(|mut recorder| {
         recorder.response_started(
             status,
             upstream.response.headers(),
@@ -368,7 +372,9 @@ async fn handle(
     let mut answered = status;
     let body = if status.is_client_error() || status.is_server_error() {
         // Buffered whole, since hints are read from it and it may be reworded (ADR-0020, ADR-0025).
-        let raw = read_all(upstream, &backend.name, recorder).await?;
+        let raw = read_all(upstream, &backend.name, &mut recorder).await?;
+        // The backend's status says that it failed.
+        finish_recording(recorder, &RelayOutcome::Complete);
         tracing::warn!(
             status = status.as_u16(),
             bytes = raw.len(),
@@ -426,7 +432,14 @@ async fn handle(
         match backend.kind {
             BackendKind::Passthrough => {
                 let events = is_event_stream(upstream.response.headers());
-                let relay = Relay::new(upstream.bytes_stream(), span, started, recorder, cut);
+                let relay = Relay::new(
+                    upstream.bytes_stream(),
+                    span,
+                    started,
+                    recorder,
+                    cut,
+                    failure,
+                );
                 match (exchange.take(), events) {
                     (Some(exchange), _) => {
                         Body::from_stream(exchange.track(relay, content_type.as_deref()))
@@ -437,19 +450,27 @@ async fn handle(
             // ADR-0003: relayed as it arrives.
             BackendKind::Anthropic => {
                 if !peek.stream {
-                    let raw = read_all(upstream, &backend.name, recorder).await?;
+                    let raw = read_all(upstream, &backend.name, &mut recorder).await?;
                     tracing::info!(
                         bytes = raw.len(),
                         duration_ms = started.elapsed().as_millis() as u64,
                         "response body complete"
                     );
-                    if let Some(exchange) = exchange.take() {
-                        exchange.finish_body(status.as_u16(), &raw, content_type.as_deref());
-                    }
+                    let failure = exchange.take().and_then(|exchange| {
+                        exchange.finish_body(status.as_u16(), &raw, content_type.as_deref())
+                    });
+                    finish_recording(recorder, &RelayOutcome::read(failure));
                     Body::from(raw)
                 } else {
                     let events = is_event_stream(upstream.response.headers());
-                    let relay = Relay::new(upstream.bytes_stream(), span, started, recorder, cut);
+                    let relay = Relay::new(
+                        upstream.bytes_stream(),
+                        span,
+                        started,
+                        recorder,
+                        cut,
+                        failure,
+                    );
                     match (exchange.take(), events) {
                         (Some(exchange), true) => Body::from_stream(Pings::new(
                             exchange.track(relay, content_type.as_deref()),
@@ -474,6 +495,7 @@ async fn handle(
                     recorder,
                     exchange,
                     cut,
+                    failure,
                     &images_refused,
                 )
                 .await?;
@@ -507,9 +529,13 @@ fn redirect_target(status: http::StatusCode, headers: &http::HeaderMap) -> Optio
 
 /// Ends the record of an exchange that failed before a body was relayed;
 /// without it the entry keeps the shape it had when the request went out.
-fn record_failure(recorder: Option<Recorder>, error: &impl std::fmt::Display) {
+pub(super) fn record_failure(recorder: Option<Recorder>, error: &impl std::fmt::Display) {
+    finish_recording(recorder, &RelayOutcome::UpstreamError(error.to_string()));
+}
+
+pub(super) fn finish_recording(recorder: Option<Recorder>, outcome: &RelayOutcome) {
     if let Some(recorder) = recorder {
-        recorder.finish(&RelayOutcome::UpstreamError(error.to_string()));
+        recorder.finish(outcome);
     }
 }
 

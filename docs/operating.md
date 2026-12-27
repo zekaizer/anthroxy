@@ -70,7 +70,13 @@ networking is set to `mirrored`.
   parent such as `/var/tmp` lets anyone plant one), and no file under it is
   ever written through a link. A response is kept up to 64 MiB per entry; a
   longer one is counted in full, stored to that point, and marked
-  `truncated` in `meta.json`.
+  `truncated` in `meta.json`. `outcome` there is `complete`,
+  `client_disconnected`, `stopped`, or `upstream_error: <why>` for an exchange
+  that failed: the backend could not be reached, broke off its response, sent
+  an error inside a 200, or sent what the router could not translate. The
+  status and the response stay the backend's own, so a 200 recorded that way
+  may have reached the client as a 502, and an error status the backend sent
+  whole is `complete`.
 - **Console.** The Requests tab has each failure's upstream error body and hints
   without reading the journal; Tools → Probe runs credential commands and model
   lists inside the service process, which is where environment differences show;

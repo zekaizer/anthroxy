@@ -107,6 +107,11 @@ impl UsageScanner {
         }
     }
 
+    /// The `error` event the stream has carried so far.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     pub fn finish(mut self) -> Scan {
         match std::mem::replace(&mut self.body, Body::Unreadable) {
             Body::Events(mut parser) => {

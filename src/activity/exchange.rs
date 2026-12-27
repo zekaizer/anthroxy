@@ -1,7 +1,7 @@
 //! Tracking one request from arrival to the end of its response body.
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ pub struct Exchange {
     finished: bool,
     on_finish: Option<OnFinish>,
     cut: watch::Receiver<bool>,
+    failure: Arc<OnceLock<String>>,
 }
 
 impl Exchange {
@@ -48,6 +49,7 @@ impl Exchange {
             finished: false,
             on_finish: None,
             cut,
+            failure: Arc::default(),
         }
     }
 
@@ -55,6 +57,13 @@ impl Exchange {
     /// the request drops unfinished.
     pub fn cut_signal(&self) -> watch::Receiver<bool> {
         self.cut.clone()
+    }
+
+    /// Why the streamed body failed, set once by whichever sees it first: what
+    /// relays the backend's bytes, or [`Tracked`] in what the client gets. Both
+    /// the exchange and the recording end with it, so that they agree.
+    pub fn failure(&self) -> Arc<OnceLock<String>> {
+        self.failure.clone()
     }
 
     /// Runs once with the finished view, after it joined the recent list.
@@ -208,12 +217,20 @@ impl Exchange {
         self.finish(outcome);
     }
 
-    /// The whole body went to the client at once.
-    pub fn finish_body(mut self, status: u16, body: &[u8], content_type: Option<&str>) {
+    /// The whole body went to the client at once. Returns why the exchange
+    /// failed, if it did.
+    pub fn finish_body(
+        mut self,
+        status: u16,
+        body: &[u8],
+        content_type: Option<&str>,
+    ) -> Option<String> {
         let mut scanner = UsageScanner::for_content_type(content_type);
         scanner.feed(body);
         let scan = scanner.finish();
-        let failed = status >= 400 || scan.error.is_some();
+        let failure = scan
+            .error
+            .or_else(|| (status >= 400).then(|| cut(&String::from_utf8_lossy(body), 200)));
         let ttfb = self.elapsed_ms();
         self.update(|v| {
             v.status = Some(status);
@@ -221,15 +238,14 @@ impl Exchange {
             v.bytes = body.len() as u64;
             v.usage = scan.usage;
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));
-            v.error = scan
-                .error
-                .or_else(|| failed.then(|| cut(&String::from_utf8_lossy(body), 200)));
+            v.error = failure.clone();
         });
-        self.finish(if failed {
+        self.finish(if failure.is_some() {
             Outcome::Error
         } else {
             Outcome::Complete
         });
+        failure
     }
 
     /// Wraps the body stream the client reads.
@@ -297,11 +313,15 @@ impl<S> Tracked<S> {
         }
         if let Some(scanner) = &mut self.scanner {
             scanner.feed(chunk);
+            if let (Some(error), Some(exchange)) = (scanner.error(), &self.exchange) {
+                exchange.failure.get_or_init(|| error.to_owned());
+            }
         }
     }
 
-    /// Ends the exchange; `failure` is a stream error. Without either, a body
-    /// still in flight when dropped is a client that went away.
+    /// Ends the exchange; `outcome` is `None` for a body dropped in flight,
+    /// which is a client that went away unless the body had told it of a
+    /// failure: a client hangs up on an `error` event.
     fn end(&mut self, outcome: Option<Result<(), String>>) {
         let Some(mut exchange) = self.exchange.take() else {
             return;
@@ -314,7 +334,8 @@ impl<S> Tracked<S> {
         let failure = match &outcome {
             Some(Err(error)) => Some(error.clone()),
             _ => scan.error,
-        };
+        }
+        .map(|failure| exchange.failure.get_or_init(|| failure).clone());
         exchange.update(|v| {
             v.usage = scan.usage.or(v.usage);
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));
@@ -323,9 +344,9 @@ impl<S> Tracked<S> {
             }
         });
         match (outcome, failure) {
-            (None, _) => drop(exchange),
-            (Some(_), Some(_)) => exchange.finish(Outcome::Error),
+            (_, Some(_)) => exchange.finish(Outcome::Error),
             (Some(_), None) => exchange.finish(Outcome::Complete),
+            (None, None) => drop(exchange),
         }
     }
 }

@@ -3,11 +3,15 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anthroxy::activity::{ExchangeView, Outcome};
+use anthroxy::config::BackendKind;
+use anthroxy::stats::StatsRecord;
 use axum::body::Body;
 use axum::response::Response;
 use futures_util::StreamExt;
-use serde_json::Value;
-use support::mock_upstream::echo;
+use serde_json::{Value, json};
+use support::mock_upstream::{Received, echo};
+use support::openai::{chunk, config_with_openai_backend};
 use support::router::{config_with_backend, messages_body};
 use support::{MockUpstream, TestRouter};
 
@@ -692,4 +696,274 @@ async fn wait_for_growing_response(dir: &Path) -> usize {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("no response bytes were recorded while the stream was running");
+}
+
+/// One exchange as each of its records tells it.
+struct Records {
+    view: ExchangeView,
+    stats: StatsRecord,
+    meta: Value,
+    response: String,
+}
+
+impl Records {
+    /// Every record says the exchange failed, and those that say why give
+    /// `reason`.
+    fn assert_failed(&self, case: &str, reason: &str) {
+        assert_eq!(self.view.outcome, Some(Outcome::Error), "{case}");
+        assert_eq!(self.stats.outcome, Outcome::Error, "{case}");
+        let error = self.view.error.as_deref().unwrap_or_default();
+        assert!(error.contains(reason), "{case}: {error}");
+        let outcome = self.meta["outcome"].as_str().unwrap();
+        assert!(
+            outcome.starts_with("upstream_error: ") && outcome.contains(reason),
+            "{case}: {outcome}"
+        );
+    }
+}
+
+/// Sends one request to a backend of `kind` that answers with `answer`, has
+/// `read` consume the response, and collects what the router recorded of it.
+async fn records_of(
+    kind: BackendKind,
+    stream: bool,
+    answer: impl Fn(&Received) -> Response + Send + Sync + 'static,
+    read: impl AsyncFnOnce(reqwest::Response),
+) -> Records {
+    let upstream = MockUpstream::start(answer).await;
+    let dir = tempfile::tempdir().unwrap();
+    let extra = format!("[logging]\nbody_dir = \"{}\"\n", dir.path().display());
+    let (config, model) = match kind {
+        BackendKind::OpenAi => (config_with_openai_backend(&upstream.url(), &extra), "qwen"),
+        _ => (config_with_backend(&upstream.url(), &extra), "fast"),
+    };
+    let router = TestRouter::start(&config).await;
+    let res = router
+        .post("/v1/messages", &body(model, stream))
+        .send()
+        .await
+        .unwrap();
+    read(res).await;
+
+    let entry = wait_for_entries(dir.path(), 1).await.remove(0);
+    let meta = read_json(&entry.join("meta.json"));
+    let response = ["response.sse", "response.json"]
+        .iter()
+        .find_map(|file| std::fs::read_to_string(entry.join(file)).ok())
+        .unwrap();
+    for _ in 0..100 {
+        let line = std::fs::read_dir(&router.stats_dir)
+            .ok()
+            .and_then(|mut files| files.next())
+            .and_then(|file| std::fs::read_to_string(file.unwrap().path()).ok())
+            .filter(|lines| lines.ends_with('\n'));
+        if let Some(line) = line {
+            return Records {
+                view: router.reload.activity.recent()[0].as_ref().clone(),
+                stats: serde_json::from_str(line.trim()).unwrap(),
+                meta,
+                response,
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no statistics line was written");
+}
+
+async fn read_whole(res: reqwest::Response) {
+    let _ = res.bytes().await;
+}
+
+/// A `200` with `content_type` whose body is `text`.
+fn answer(content_type: &'static str, text: &str) -> Response {
+    Response::builder()
+        .status(200)
+        .header("content-type", content_type)
+        .body(Body::from(text.to_owned()))
+        .unwrap()
+}
+
+const JSON: &str = "application/json";
+const SSE: &str = "text/event-stream";
+const OVERLOADED: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"too busy\"}}\n\n";
+
+#[tokio::test]
+async fn every_record_says_an_answer_could_not_be_translated() {
+    let hi = chunk(json!({"role": "assistant", "content": "hi"}), None);
+    let broken_midway = format!("{hi}data: {{broken\n\n{hi}data: [DONE]\n\n");
+    // Without its blank line the last event is read only once the body ends.
+    let broken_last = format!("{hi}data: {{broken");
+    for (case, stream, content_type, sent, status, reason) in [
+        ("document", false, JSON, "not json", 502, "cannot translate"),
+        (
+            "document for a stream",
+            true,
+            JSON,
+            "not json",
+            502,
+            "cannot translate",
+        ),
+        (
+            "event midway",
+            true,
+            SSE,
+            &broken_midway,
+            200,
+            "malformed event",
+        ),
+        (
+            "last event",
+            true,
+            SSE,
+            &broken_last,
+            200,
+            "malformed event",
+        ),
+        ("no event", true, SSE, "", 200, "without a response"),
+    ] {
+        let text = sent.to_owned();
+        let records = records_of(
+            BackendKind::OpenAi,
+            stream,
+            move |_| answer(content_type, &text),
+            read_whole,
+        )
+        .await;
+        records.assert_failed(case, reason);
+        assert_eq!(records.view.status, Some(status), "{case}");
+        assert_eq!(records.stats.status, Some(status), "{case}");
+        assert_eq!(records.meta["status"], 200, "{case}: the backend's own");
+        assert_eq!(records.response, sent, "{case}: the backend's own bytes");
+    }
+}
+
+#[tokio::test]
+async fn every_record_says_a_200_carried_an_error() {
+    let openai_document = r#"{"error":{"message":"too busy","type":"server_error"}}"#;
+    let openai_event = format!("data: {openai_document}\n\ndata: [DONE]\n\n");
+    let anthropic_document =
+        r#"{"type":"error","error":{"type":"overloaded_error","message":"too busy"}}"#;
+    for (case, kind, stream, content_type, sent) in [
+        (
+            "openai document",
+            BackendKind::OpenAi,
+            false,
+            JSON,
+            openai_document,
+        ),
+        (
+            "openai document for a stream",
+            BackendKind::OpenAi,
+            true,
+            JSON,
+            openai_document,
+        ),
+        (
+            "openai event",
+            BackendKind::OpenAi,
+            true,
+            SSE,
+            &openai_event,
+        ),
+        (
+            "anthropic document",
+            BackendKind::Anthropic,
+            false,
+            JSON,
+            anthropic_document,
+        ),
+        (
+            "anthropic document for a stream",
+            BackendKind::Anthropic,
+            true,
+            JSON,
+            anthropic_document,
+        ),
+        (
+            "anthropic event",
+            BackendKind::Anthropic,
+            true,
+            SSE,
+            OVERLOADED,
+        ),
+    ] {
+        let text = sent.to_owned();
+        let records = records_of(
+            kind,
+            stream,
+            move |_| answer(content_type, &text),
+            read_whole,
+        )
+        .await;
+        records.assert_failed(case, "too busy");
+        assert_eq!(records.response, sent, "{case}");
+    }
+}
+
+/// Claude Code hangs up on an `error` event, before the backend is done.
+#[tokio::test]
+async fn a_client_that_leaves_on_an_error_event_does_not_hide_the_error() {
+    let broken = format!(
+        "{}data: {{broken\n\n",
+        chunk(json!({"role": "assistant", "content": "hi"}), None)
+    );
+    for (kind, sent, reason) in [
+        (BackendKind::OpenAi, broken.as_str(), "malformed event"),
+        (BackendKind::Anthropic, OVERLOADED, "too busy"),
+    ] {
+        let text = sent.to_owned();
+        let records = records_of(
+            kind,
+            true,
+            move |_| {
+                let first = futures_util::stream::iter([Ok::<_, std::io::Error>(text.clone())]);
+                Response::builder()
+                    .header("content-type", SSE)
+                    .body(Body::from_stream(
+                        first.chain(futures_util::stream::pending()),
+                    ))
+                    .unwrap()
+            },
+            async |mut res: reqwest::Response| {
+                let mut read = String::new();
+                while !read.contains("event: error") {
+                    let chunk = res.chunk().await.unwrap().expect("an error event");
+                    read.push_str(std::str::from_utf8(&chunk).unwrap());
+                }
+            },
+        )
+        .await;
+        records.assert_failed(&format!("{kind:?}"), reason);
+    }
+}
+
+#[tokio::test]
+async fn an_error_event_is_the_reason_even_when_the_stream_then_breaks_off() {
+    let event = "data: {\"error\":{\"message\":\"too busy\",\"type\":\"server_error\"}}\n\n";
+    for (kind, event) in [
+        (BackendKind::Anthropic, OVERLOADED),
+        (BackendKind::OpenAi, event),
+    ] {
+        let records = records_of(
+            kind,
+            true,
+            move |_| {
+                let chunks = futures_util::stream::iter(0..2).then(move |i| async move {
+                    tokio::time::sleep(Duration::from_millis(20 * i)).await;
+                    if i == 0 {
+                        Ok(event)
+                    } else {
+                        Err(std::io::Error::other("connection reset"))
+                    }
+                });
+                Response::builder()
+                    .header("content-type", SSE)
+                    .body(Body::from_stream(chunks))
+                    .unwrap()
+            },
+            read_whole,
+        )
+        .await;
+        records.assert_failed(&format!("{kind:?}"), "too busy");
+    }
 }
