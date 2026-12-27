@@ -26,6 +26,8 @@ const MARKS = 200;
 const ROUTER_LABEL = /^Images? from tool call \S+:$/;
 /// How a recorded outcome that failed upstream begins.
 const UPSTREAM_ERROR = "upstream_error:";
+/// What a row says of a request that asked for no stream; most ask for one.
+const WHOLE = "whole response";
 
 const PARTS = [["request", "Request"], ["response", "Response"], ["meta", "Meta"]];
 const VIEWS = [["sections", "Sections"], ["raw", "Raw"]];
@@ -85,10 +87,29 @@ const utf8 = new TextEncoder();
 
 // ---------------------------------------------------------------- list
 
+/// The session drawn as `s3`, for the text "s3"; null for any other text.
+function sessionCalled(text) {
+  const called = /^s(\d+)$/.exec(text);
+  if (!called) return null;
+  for (const [id, number] of sessionNumbers) if (number === Number(called[1])) return id;
+  return null;
+}
+
+/// Whether a record matches the filter `needle`, lower-cased: three digits
+/// are a status and nothing else, `s3` the session drawn so, and anything
+/// else is looked for in `fields`.
+function recordingMatches(needle, fields, status, session) {
+  if (!needle) return true;
+  if (/^\d{3}$/.test(needle)) return String(status) === needle;
+  const called = sessionCalled(needle);
+  if (called) return session === called;
+  return fields.some((field) => field && field.toLowerCase().includes(needle));
+}
+
 /// Returns the function that opens entry `name`, or closes the open one for
 /// null, without redrawing the list.
 function recordings(view, opened) {
-  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, session, model, backend, id, status or outcome", value: state.recordingsFilter });
+  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, session, model, backend, id, status, outcome", value: state.recordingsFilter });
   const list = h("div");
   const inspector = h("div", { class: "inspector" });
   const refresh = h("button", { type: "button" }, "Refresh");
@@ -101,8 +122,8 @@ function recordings(view, opened) {
 
   const shown = () => {
     const needle = filter.value.trim().toLowerCase();
-    return data.entries.filter((e) => !needle || [e.name, e.prompt, e.step, e.session, e.model, e.backend, e.status, e.outcome, e.path]
-      .some((field) => field !== null && field !== undefined && String(field).toLowerCase().includes(needle)));
+    return data.entries.filter((e) => recordingMatches(needle, [e.name, e.prompt, e.step, e.session, e.model, e.upstream_model, e.backend, e.path,
+      e.stream === false ? WHOLE : null, recordedLabel(e)[0], upstreamReason(e) && e.outcome], e.status, e.session));
   };
   /// One row per attempt. A request Claude Code sent again unchanged — after
   /// a stream it could not read, as a rule — follows the one it repeats, so
@@ -314,6 +335,8 @@ function recordings(view, opened) {
     const signature = JSON.stringify(data);
     if (signature === drawn) return;
     drawn = signature;
+    // Numbered before the filter leaves any out, so it can name them all.
+    for (const e of data.entries) if (e.session) sessionNumber(e.session);
     draw();
     // Every load rebuilds the rows, so the open recording is opened again:
     // its row is re-selected, an attempt it folds under is revealed, and what
@@ -382,21 +405,30 @@ function recordings(view, opened) {
 /// How a recording ended: a relay that finished still failed the request when
 /// the status did. The list and the open recording read it the same way.
 function recordedOutcome(m) {
-  if (m.unreadable) return badge("unreadable", "warn");
-  if (!m.outcome) return badge("in progress", "info");
-  if (m.outcome.startsWith(UPSTREAM_ERROR)) return badge("error", "err");
-  if (m.outcome === "client_disconnected") return badge("client left", "warn");
-  if (m.status >= 400) return badge("error", "err");
-  if (m.outcome === "complete") return badge("complete", "ok");
-  return badge(m.outcome, "err");
+  return badge(...recordedLabel(m));
+}
+
+/// The badge's wording, which the filter matches as well, and its kind.
+function recordedLabel(m) {
+  if (m.unreadable) return ["unreadable", "warn"];
+  if (!m.outcome) return ["in progress", "info"];
+  if (m.outcome.startsWith(UPSTREAM_ERROR)) return ["error", "err"];
+  if (m.outcome === "client_disconnected") return ["client left", "warn"];
+  if (m.status >= 400) return ["error", "err"];
+  if (m.outcome === "complete") return ["complete", "ok"];
+  return [m.outcome, "err"];
 }
 
 /// The badge, plus an upstream failure's reason on one line; the open
 /// recording has it in full.
 function entryOutcome(e) {
-  if (!e.outcome || !e.outcome.startsWith(UPSTREAM_ERROR)) return recordedOutcome(e);
-  const reason = e.outcome.slice(UPSTREAM_ERROR.length).trim();
-  return [recordedOutcome(e), h("div", { class: "sub one-line", title: reason }, reason)];
+  const reason = upstreamReason(e);
+  return [recordedOutcome(e), reason ? h("div", { class: "sub one-line", title: reason }, reason) : null];
+}
+
+/// Why the upstream failed, for a recording that ended so.
+function upstreamReason(m) {
+  return m.outcome?.startsWith(UPSTREAM_ERROR) ? m.outcome.slice(UPSTREAM_ERROR.length).trim() : null;
 }
 
 /// What the entry sends: the prompt for the request that opens a turn, what
@@ -454,7 +486,7 @@ function turnsOf(entries) {
 function entryFacts(e) {
   const facts = [];
   if (e.messages !== null && e.messages !== undefined) facts.push(`${e.messages} message(s)`);
-  if (e.stream !== null && e.stream !== undefined) facts.push(e.stream ? "stream" : "whole response");
+  if (e.stream !== null && e.stream !== undefined) facts.push(e.stream ? "stream" : WHOLE);
   if (e.path && !/^\/v1\/(messages|chat\/completions)(\?|$)/.test(e.path)) facts.push(h("span", { class: "mono" }, e.path));
   facts.push(h("span", { class: "mono" }, e.request_id));
   return facts.flatMap((fact, i) => (i ? [" · ", fact] : [fact]));
