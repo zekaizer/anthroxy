@@ -522,11 +522,10 @@ const fmt = {
   ms: (ms) => {
     if (ms === null || ms === undefined) return "–";
     if (ms < 1000) return `${ms} ms`;
-    // A unit is chosen by the value as it prints, so rounding never shows "10.00 s" or "1m 60s".
+    // A unit is chosen by the value as it prints, so rounding never shows "10.00 s" or "1024.0 KB".
     if (ms < 9995) return `${(ms / 1000).toFixed(2)} s`;
     if (ms < 59950) return `${(ms / 1000).toFixed(1)} s`;
-    const s = Math.round(ms / 1000);
-    return `${Math.floor(s / 60)}m ${s % 60}s`;
+    return fmt.seconds(Math.round(ms / 1000));
   },
   seconds: (s) => {
     if (s === null || s === undefined) return "–";
@@ -539,7 +538,7 @@ const fmt = {
   bytes: (b) => {
     if (b === null || b === undefined) return "–";
     if (b < 1024) return `${b} B`;
-    if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+    if (b / 1024 < 1023.95) return `${(b / 1024).toFixed(1)} KB`;
     return `${(b / 1048576).toFixed(1)} MB`;
   },
   pct: (r) => (r === null || r === undefined ? "–" : `${(r * 100).toFixed(1)}%`),
