@@ -200,8 +200,9 @@ function restoreFocus(el, { key, index }) {
 /// What a reader scrolled down the page is looking at: the rows and messages
 /// on screen with where each sits, and the scroll position for when none of
 /// them survives the redraw. Those nearest the line a reader's eyes rest on
-/// come first, and one that holds others only after everything inside it: rows
-/// added at its top move what it holds. Null at the top of a page with nothing
+/// come first. After all of those come one that holds others or heads them, as
+/// a bar does, since rows added at its top move what it holds, and a request in
+/// flight, which goes to the list once it ends. Null at the top of a page with nothing
 /// open, where the reader sees new rows arrive instead. What a panel that
 /// scrolls beside the page holds is measured from the panel, and only once the
 /// reader has scrolled it.
