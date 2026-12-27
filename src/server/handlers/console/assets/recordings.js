@@ -278,14 +278,6 @@ function recordings(view, opened) {
     const needle = state.recordingsFilter.trim();
     const entries = shown();
     const turns = turnsOf(data.entries);
-    // Turn membership is a property of the recording, not of what the filter
-    // left; a row whose turn opens in a row the filter dropped says which
-    // prompt it means instead of pointing at a rail that leads nowhere.
-    const shownNames = new Set(entries.map((e) => e.name));
-    const view = new Map(entries.map((e) => {
-      const turn = turns.get(e.name);
-      return [e.name, { ...turn, repeatsPrompt: turn.head === e.name || !shownNames.has(turn.head) }];
-    }));
     const grouped = groups(entries, new Set(hold ? leads : []));
     if (hold && leads.length) {
       const end = leads[leads.length - 1];
@@ -302,6 +294,15 @@ function recordings(view, opened) {
     }
     const drawn = grouped.slice(0, limit);
     leads = drawn.map((group) => group[0].name);
+    // A turn's rail leads down to the row that opened it. Where the next row
+    // is of another turn, or there is none, it leads elsewhere, so the row
+    // says itself which prompt it belongs to.
+    const lines = drawn.flatMap((group) => (unfolded.has(group[0].name) ? group : [group[0]]));
+    const view = new Map(lines.map((e, i) => {
+      const turn = turns.get(e.name);
+      const below = lines[i + 1];
+      return [e.name, { ...turn, repeatsPrompt: turn.head === e.name || !below || turns.get(below.name).head !== turn.head }];
+    }));
     state.recordingsShown = limit;
     const hidden = grouped.length - drawn.length;
     // The rows can be fewer than the recordings twice over, so both say so.
@@ -518,8 +519,8 @@ function upstreamReason(m) {
 
 /// What the entry sends: the prompt for the request that opens a turn, what
 /// it answers instead for every request after it. `repeatsPrompt` is set on
-/// the rows that have to name the turn's prompt again — the row that opens
-/// the turn, and any row whose opening row the list is not drawing.
+/// the rows that have to name the turn's prompt again: the row that opens
+/// the turn, and any row with another turn's under it.
 function entryPrompt(e, repeatsPrompt) {
   if (e.step) {
     return [h("div", { class: "mono" }, e.step),
