@@ -1434,7 +1434,13 @@ function requests(view, selected) {
     const hidden = matching.length - Math.min(list.shown, matching.length);
     const more = h("button", { type: "button", class: "small", "data-key": "more" },
       `Show ${fmt.int(Math.min(LIST_PAGE, hidden))} more of ${fmt.int(hidden)} not shown`);
-    more.addEventListener("click", () => { list.shown += LIST_PAGE; draw(); });
+    more.addEventListener("click", () => {
+      const drawn = recent.querySelectorAll("tr.clickable").length;
+      list.shown += LIST_PAGE;
+      draw();
+      // Where the button was, not after the rows it brought.
+      recent.querySelectorAll("tr.clickable")[drawn]?.focus({ preventScroll: true });
+    });
     rerender(recent,
       filtered && data.recent.length ? h("p", { class: "note" }, `${fmt.int(matching.length)} of ${fmt.int(data.recent.length)} finished request(s) match.`) : null,
       table(columns, rows,
