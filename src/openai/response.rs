@@ -4,8 +4,8 @@
 use serde_json::Value;
 
 use super::common::{
-    ParseError, content_events, error_document, first_choice, parse_object, push_tool_call,
-    start_event, stop_reason, tool_call, usage_event,
+    ParseError, content_events, error_document, finish_event, first_choice, parse_object,
+    push_tool_call, start_event, tool_call, usage_event,
 };
 use crate::ir::{Event, Failure};
 
@@ -51,7 +51,7 @@ pub fn decode(body: &[u8]) -> Result<Vec<Event>, ResponseError> {
         }
     }
     if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-        events.push(Event::Finish(stop_reason(reason)));
+        events.push(finish_event(reason));
     }
     if let Some(usage) = usage_event(&root) {
         events.push(usage);

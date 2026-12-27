@@ -1313,6 +1313,7 @@ fn a_tool_call_waiting_for_its_name_cannot_grow_without_bound() {
     let reported = reported.expect("a call that never names itself is cut off");
     assert!(reported.contains("tool call"), "{reported}");
     // Nothing is held for it afterwards.
+    d.decode(&chunk(json!({}), Some("tool_calls"))).unwrap();
     assert_eq!(d.finish(), vec![]);
 }
 

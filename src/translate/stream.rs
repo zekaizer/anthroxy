@@ -1,12 +1,11 @@
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures_util::Stream;
 
 use crate::anthropic::StreamEncoder;
-use crate::ir::{Event, Failure};
+use crate::ir::Failure;
 use crate::openai::ChunkDecoder;
 use crate::sse::{Frame, Parser, SseError};
 
@@ -15,39 +14,27 @@ use crate::sse::{Frame, Parser, SseError};
 /// `error` event is emitted and the rest of the input is consumed in
 /// silence, so the upstream body still ends normally for whoever records
 /// it. A transport error ends the output at once; the inner stream is not
-/// polled again. A stream that ends without a finish reason or `[DONE]` is
-/// closed for the client like any other, and only `failure` says so.
+/// polled again.
 pub struct Translator<S> {
     inner: S,
     parser: Parser,
     decoder: ChunkDecoder,
     encoder: StreamEncoder,
     backend: String,
-    /// The backend gave a finish reason.
-    finished: bool,
-    failure: Arc<OnceLock<String>>,
     /// `inner` ended or failed; it is not polled again.
     done: bool,
 }
 
 impl<S> Translator<S> {
     /// `fallback_model` is reported when the backend names none; `backend`
-    /// names the backend in error messages. `failure` takes what went wrong
-    /// without the client being told.
-    pub fn new(
-        inner: S,
-        fallback_model: &str,
-        backend: &str,
-        failure: Arc<OnceLock<String>>,
-    ) -> Self {
+    /// names the backend in error messages.
+    pub fn new(inner: S, fallback_model: &str, backend: &str) -> Self {
         Self {
             inner,
             parser: Parser::new(),
             decoder: ChunkDecoder::new(),
             encoder: StreamEncoder::new(fallback_model),
             backend: backend.to_owned(),
-            finished: false,
-            failure,
             done: false,
         }
     }
@@ -67,10 +54,7 @@ impl<S> Translator<S> {
         };
         for frame in frames {
             match self.decoder.decode(&frame.data) {
-                Ok(events) => {
-                    self.finished |= events.iter().any(|e| matches!(e, Event::Finish(_)));
-                    self.encoder.encode_all(events, out);
-                }
+                Ok(events) => self.encoder.encode_all(events, out),
                 Err(error) => return self.fail(&format!("malformed event: {error}"), out),
             }
         }
@@ -82,12 +66,6 @@ impl<S> Translator<S> {
         self.frames(parsed, out);
         let held = self.decoder.finish();
         self.encoder.encode_all(held, out);
-        // `[DONE]` or an error would have closed it.
-        if self.encoder.is_open() && !self.finished {
-            let _ = self.failure.set(
-                "the backend ended the stream early, without a finish_reason or [DONE]".to_owned(),
-            );
-        }
         self.encoder.finish(out);
     }
 }

@@ -27,19 +27,22 @@ vanished without closing frees its slot within a few minutes.
 Errors the router produces are
 `{"type":"error","error":{"type":…,"message":…},"request_id":…}`: 400 for a body
 that is not a JSON object, has no `model`, or nests deeper than the router can
-rewrite, 404 for an unknown model (listing the configured ones), 408 for a
-body that has not arrived whole two minutes after its head, 413 over
+rewrite, 404 for an unknown model (listing the configured ones), 408 for a body
+that has not arrived whole two minutes after its head, 413 over
 `server.max_body_bytes`, 502 when a backend is unreachable, redirects (the
 router will not follow one, and neither should Claude Code), its credential
-cannot be obtained, or its `header_command` fails. Backend errors are relayed with their status, and an
-Anthropic backend's body byte-for-byte: Claude Code recovers from some
-rejections by matching the backend's wording. A `passthrough` backend's
-response is never touched. An `openai` backend's error body is always converted
-to an Anthropic error document carrying the backend's own message (type from
-the status); a failure in the middle of its stream is one `error` event. A
-backend's response headers, `retry-after` and `x-should-retry` included, are
-relayed for every backend kind; only hop-by-hop headers and `content-length`
-are dropped.
+cannot be obtained, or its `header_command` fails, and when an `openai`
+backend's answer cannot be translated or its `finish_reason` is `abort`. Backend
+errors are relayed with their status, and an Anthropic backend's body
+byte-for-byte: Claude Code recovers from some rejections by matching the
+backend's wording. A `passthrough` backend's response is never touched. An
+`openai` backend's error body is always converted to an Anthropic error document
+carrying the backend's own message (type from the status); a failure in the
+middle of its stream is one `error` event, and so is a stream that ends with
+neither a `finish_reason` nor `[DONE]` or whose `finish_reason` is `abort`: no
+`message_stop` closes a message that was cut short. A backend's response
+headers, `retry-after` and `x-should-retry` included, are relayed for every
+backend kind; only hop-by-hop headers and `content-length` are dropped.
 
 A context overflow is one exception (ADR-0025). When the router reads one in an
 `openai` or `anthropic` backend's error response, or in an `openai` backend's

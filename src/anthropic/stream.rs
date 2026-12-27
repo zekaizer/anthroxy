@@ -119,11 +119,6 @@ impl StreamEncoder {
         }
     }
 
-    /// Whether a message has begun and not been closed.
-    pub fn is_open(&self) -> bool {
-        self.state == State::Open
-    }
-
     /// End of input without `Done`: closes what is open.
     pub fn finish(&mut self, out: &mut String) {
         match self.state {

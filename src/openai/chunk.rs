@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::common::{
-    ParseError, content_events, error_document, first_choice, parse_object, push_tool_call,
-    stop_reason, tool_call, usage_event,
+    ParseError, content_events, error_document, finish_event, first_choice, parse_object,
+    push_tool_call, tool_call, usage_event,
 };
 use crate::ir::{Event, Failure};
 
@@ -24,6 +24,8 @@ pub const MAX_CALLS: usize = 256;
 #[derive(Debug, Default)]
 pub struct ChunkDecoder {
     started: bool,
+    /// A finish reason or `[DONE]` arrived.
+    ended: bool,
     calls: BTreeMap<u32, Call>,
     /// The call an unnumbered delta without `id` or name continues.
     last: Option<u32>,
@@ -48,9 +50,21 @@ impl ChunkDecoder {
         Self::default()
     }
 
-    /// End of stream: calls still waiting for a name are reported, since
-    /// the client would otherwise see a `tool_use` stop with no tool.
+    /// End of input. An answer that began and gave neither a finish reason nor
+    /// `[DONE]` was cut short: what arrived must not pass for all of it.
     pub fn finish(&mut self) -> Vec<Event> {
+        let mut events = self.unnamed_calls();
+        if events.is_empty() && self.started && !self.ended {
+            events.push(Event::Error(Failure::upstream(
+                "the backend ended the stream early, without a finish_reason or [DONE]",
+            )));
+        }
+        events
+    }
+
+    /// Calls still waiting for a name when the answer ends are reported, since
+    /// the client would otherwise see a `tool_use` stop with no tool.
+    fn unnamed_calls(&mut self) -> Vec<Event> {
         let calls = std::mem::take(&mut self.calls);
         calls
             .into_iter()
@@ -63,12 +77,13 @@ impl ChunkDecoder {
             .collect()
     }
 
-    /// The events of one payload. `[DONE]` yields what [`Self::finish`]
-    /// would, then `Done`.
+    /// The events of one payload. `[DONE]` yields an error for every call that
+    /// never got a name, then `Done`.
     pub fn decode(&mut self, data: &str) -> Result<Vec<Event>, ParseError> {
         let data = data.trim();
         if data == "[DONE]" {
-            let mut events = self.finish();
+            self.ended = true;
+            let mut events = self.unnamed_calls();
             events.push(Event::Done);
             return Ok(events);
         }
@@ -94,7 +109,8 @@ impl ChunkDecoder {
                 }
             }
             if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-                events.push(Event::Finish(stop_reason(reason)));
+                self.ended = true;
+                events.push(finish_event(reason));
             }
         }
         if let Some(usage) = usage_event(&root) {

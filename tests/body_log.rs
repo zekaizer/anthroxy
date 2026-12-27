@@ -793,6 +793,9 @@ async fn every_record_says_an_answer_could_not_be_translated() {
     let broken_midway = format!("{hi}data: {{broken\n\n{hi}data: [DONE]\n\n");
     // Without its blank line the last event is read only once the body ends.
     let broken_last = format!("{hi}data: {{broken");
+    let aborted = json!({"choices": [{"message": {"role": "assistant", "content": "hi"}, "finish_reason": "abort"}]})
+        .to_string();
+    let aborted_stream = format!("{hi}{}data: [DONE]\n\n", chunk(json!({}), Some("abort")));
     for (case, stream, content_type, sent, status, reason) in [
         ("document", false, JSON, "not json", 502, "cannot translate"),
         (
@@ -820,6 +823,16 @@ async fn every_record_says_an_answer_could_not_be_translated() {
             "malformed event",
         ),
         ("no event", true, SSE, "", 200, "without a response"),
+        ("aborted", false, JSON, &aborted, 502, "aborted the answer"),
+        ("aborted", true, JSON, &aborted, 200, "aborted the answer"),
+        (
+            "aborted",
+            true,
+            SSE,
+            &aborted_stream,
+            200,
+            "aborted the answer",
+        ),
     ] {
         let text = sent.to_owned();
         let records = records_of(
@@ -1011,8 +1024,8 @@ async fn an_error_event_is_the_reason_even_when_the_stream_then_breaks_off() {
     }
 }
 
-/// What the client gets stays as it was: an Anthropic stream as it came, an
-/// OpenAI one closed by the translator.
+/// An Anthropic stream still reaches the client as it came; a translated one
+/// ends in an `error` event.
 #[tokio::test]
 async fn every_record_says_a_stream_ended_without_its_end() {
     let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n";
@@ -1033,7 +1046,7 @@ async fn every_record_says_a_stream_ended_without_its_end() {
             "openai",
             BackendKind::OpenAi,
             &hi,
-            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            "without a finish_reason or [DONE]\"}}\n\n",
         ),
     ] {
         let text = sent.to_owned();

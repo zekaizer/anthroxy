@@ -110,7 +110,10 @@ backend kind.
    each `tool_calls[i]` a tool call start plus argument deltas (servers that
    omit `index` or send the name late are handled), `finish_reason` and `usage`
    become their events, `[DONE]` ends the message, an error frame is an error
-   event.
+   event. So is an answer that did not finish: a stream that began and ends with
+   neither a `finish_reason` nor `[DONE]`, or a `finish_reason` of `abort`, which
+   vLLM gives for a request its engine gave up. Either ending alone is enough,
+   and any other unknown reason is an `end_turn`.
 4. `anthropic::StreamEncoder` writes Messages SSE from those events. It owns the
    state machine: block indexes in arrival order, `content_block_start/stop`
    when the kind of content changes, `message_delta` with the stop reason
@@ -142,9 +145,9 @@ and what a retry policy reads — so a server that answers `500` with
 is the more honest of the two. A context overflow and a refusal of images are
 the exceptions, below. The message is the backend's own, with nothing in front
 of it (ADR-0020). A failure inside the stream (connection lost, malformed frame,
-an error frame) is one `error` event carrying the same kind.
-`translate::refusal` decides the status and body the client gets for a
-backend's error response, whatever the backend's kind.
+an error frame, an answer that did not finish) is one `error` event carrying the
+same kind. `translate::refusal` decides the status and body the client gets for
+a backend's error response, whatever the backend's kind.
 
 A request over the model's context window is its own kind,
 `FailureKind::ContextExceeded`, recognised by both codecs from names or wording

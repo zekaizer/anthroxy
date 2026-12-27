@@ -60,9 +60,8 @@ impl Exchange {
     }
 
     /// Why the streamed body failed, set once by whichever sees it first: what
-    /// relays or translates the backend's bytes, or [`Tracked`] in what the
-    /// client gets. Both the exchange and the recording end with it, so that
-    /// they agree.
+    /// relays the backend's bytes, or [`Tracked`] in what the client gets. Both
+    /// the exchange and the recording end with it, so that they agree.
     pub fn failure(&self) -> Arc<OnceLock<String>> {
         self.failure.clone()
     }
@@ -356,8 +355,7 @@ impl<S> Tracked<S> {
             }
             _ => scan.error,
         }
-        .map(|failure| exchange.failure.get_or_init(|| failure).clone())
-        .or_else(|| exchange.failure.get().cloned());
+        .map(|failure| exchange.failure.get_or_init(|| failure).clone());
         exchange.update(|v| {
             v.usage = scan.usage.or(v.usage);
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));

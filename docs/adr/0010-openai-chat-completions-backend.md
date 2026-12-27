@@ -9,7 +9,8 @@ ADR-0020; "`thinking` and `redacted_thinking` blocks in the history are not
 sent either" superseded by ADR-0022 for a backend whose preset names a
 reasoning field; for a context overflow, the backend's status being kept
 superseded by ADR-0025; for a refusal of images, the backend's message and
-status being kept superseded by ADR-0026
+status being kept superseded by ADR-0026; "an end of stream without it closes
+the message when one was opened" superseded by ADR-0032
 
 Supersedes the body relay rules of ADR-0003 ("bodies are streamed chunk by
 chunk, no SSE parsing", "nothing else in the body is read") for backends with

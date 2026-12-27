@@ -81,9 +81,9 @@ pub async fn body(
             started,
             recorder,
             cut,
-            failure.clone(),
+            failure,
         );
-        let translator = translate::Translator::new(relay, upstream_model, backend, failure);
+        let translator = translate::Translator::new(relay, upstream_model, backend);
         let body = match exchange.take() {
             Some(exchange) => Body::from_stream(Pings::new(
                 exchange.track(translator, Some("text/event-stream")),

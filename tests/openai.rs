@@ -1715,3 +1715,129 @@ async fn a_streamed_refusal_of_images_keeps_the_backends_words() {
         "Model does not support images. Please use a model that does."
     );
 }
+
+/// The events a streaming client gets for `frames`, which end cleanly.
+async fn streamed(frames: Vec<String>) -> Vec<(String, Value)> {
+    let upstream = MockUpstream::start(move |_| sse_response(frames.clone(), Duration::ZERO)).await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(true))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    events(&res.text().await.unwrap())
+}
+
+/// The message is not closed in any way a client could take for its end, and
+/// one `error` event saying `reason` comes last.
+fn assert_unfinished(all: &[(String, Value)], reason: &str) {
+    let (last, data) = all.last().expect("at least the error");
+    assert_eq!(last, "error", "{all:?}");
+    assert_eq!(data["error"]["type"], "api_error");
+    let message = data["error"]["message"].as_str().unwrap();
+    assert!(message.contains(reason), "{message}");
+    for (event, _) in &all[..all.len() - 1] {
+        assert!(
+            ![
+                "error",
+                "content_block_stop",
+                "message_delta",
+                "message_stop"
+            ]
+            .contains(&event.as_str()),
+            "{all:?}"
+        );
+    }
+}
+
+fn half_a_call() -> Vec<String> {
+    vec![
+        chunk(
+            json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "Read", "arguments": ""}}]}),
+            None,
+        ),
+        chunk(
+            json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"/tm"}}]}),
+            None,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_answer_cut_short_reaches_the_client_as_an_error() {
+    let text = vec![chunk(json!({"role": "assistant", "content": "hi"}), None)];
+    assert_unfinished(&streamed(text).await, "ended the stream early");
+
+    let call = streamed(half_a_call()).await;
+    assert!(
+        call.iter()
+            .any(|(_, data)| data["delta"]["partial_json"] == "{\"path\": \"/tm"),
+        "{call:?}"
+    );
+    assert_unfinished(&call, "ended the stream early");
+
+    for nothing in [vec![], vec![": keep-alive\n\n".to_owned()]] {
+        let all = streamed(nothing).await;
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_unfinished(&all, "without a response");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_with_either_ending_reaches_the_client_whole() {
+    let hi = || chunk(json!({"role": "assistant", "content": "hi"}), None);
+    for (frames, reason) in [
+        (vec![hi(), chunk(json!({}), Some("length"))], "max_tokens"),
+        (vec![hi(), "data: [DONE]\n\n".to_owned()], "end_turn"),
+        (vec![hi(), chunk(json!({}), Some("novel"))], "end_turn"),
+    ] {
+        let all = streamed(frames).await;
+        assert_eq!(all.last().unwrap().0, "message_stop", "{all:?}");
+        let (_, delta) = all.iter().find(|(e, _)| e == "message_delta").unwrap();
+        assert_eq!(delta["delta"]["stop_reason"], reason, "{all:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_the_backend_aborted_is_an_error() {
+    let mut frames = vec![
+        chunk(json!({"role": "assistant", "content": "hi"}), None),
+        chunk(json!({}), Some("abort")),
+    ];
+    frames.extend(usage_and_done(5, 7));
+    assert_unfinished(&streamed(frames).await, "aborted the answer");
+
+    let mut frames = half_a_call();
+    frames.push(chunk(json!({}), Some("abort")));
+    frames.extend(usage_and_done(5, 7));
+    assert_unfinished(&streamed(frames).await, "aborted the answer");
+
+    let upstream =
+        MockUpstream::start(|_| completion(json!({"role": "assistant", "content": "hi"}), "abort"))
+            .await;
+    let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+    let res = router
+        .post("/v1/messages", &claude_code_request(false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "api_error");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("aborted the answer"), "{message}");
+
+    // The document answers a request for a stream.
+    let text = router
+        .post("/v1/messages", &claude_code_request(true))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let all = events(&text);
+    assert_eq!(all.last().unwrap().0, "error", "{text}");
+    assert!(!text.contains("message_stop"), "{text}");
+}

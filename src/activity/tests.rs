@@ -212,7 +212,7 @@ fn router_failures_upstream_errors_and_buffered_bodies() {
             Some("model `ghost` is not served")
         )
     );
-    assert_eq!(view.hints, [hint.clone()]);
+    assert_eq!(view.hints, std::slice::from_ref(&hint));
     assert!(view.duration_ms.is_some());
 
     let exchange = begin(&activity, "rtr_400");
