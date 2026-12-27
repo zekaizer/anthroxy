@@ -9,6 +9,7 @@ use std::time::Duration;
 use anthroxy::activity::Source;
 use anthroxy::config::{Config, process_env};
 use anthroxy::server::Loaded;
+use axum::body::Body;
 use axum::response::Response;
 use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
@@ -894,6 +895,34 @@ async fn a_test_request_names_a_session_of_its_own() {
         status["backends"][0]["set_fields"],
         json!(["extraData.sessionId"])
     );
+}
+
+#[tokio::test]
+async fn a_test_request_says_the_stream_ended_without_its_end() {
+    let upstream = MockUpstream::start(|_| {
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+            ))
+            .unwrap()
+    })
+    .await;
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), "")).await;
+
+    let (_, smoke) = post_api(
+        &router,
+        "/api/smoke",
+        json!({"model": "fast", "stream": true}),
+    )
+    .await;
+    let view = router
+        .reload
+        .activity
+        .find(smoke["request_id"].as_str().unwrap())
+        .unwrap();
+    assert!(view.error.is_some());
+    assert_eq!(smoke["error"].as_str(), view.error.as_deref(), "{smoke}");
 }
 
 #[tokio::test]

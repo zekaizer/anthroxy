@@ -90,9 +90,11 @@ pub async fn smoke(
     let mut scanner = UsageScanner::for_content_type(content_type.as_deref());
     scanner.feed(&received);
     let scan = scanner.finish();
-    let complete =
-        status.is_some_and(|status| status < 400) && failure.is_none() && scan.error.is_none();
     let view = app.activity.find(id.as_str());
+    let error = failure
+        .or(scan.error)
+        .or_else(|| view.as_ref()?.error.clone());
+    let complete = status.is_some_and(|status| status < 400) && error.is_none();
     let ttfb_ms = view.as_ref().and_then(|v| v.ttfb_ms);
     let speed = generation(
         ask.stream,
@@ -112,7 +114,7 @@ pub async fn smoke(
         "output_tokens_per_second": speed,
         "text": answer_text(&received, events),
         "usage": scan.usage,
-        "error": failure.or(scan.error),
+        "error": error,
         "backend": view.as_ref().and_then(|v| v.backend.clone()),
         "upstream_model": view.as_ref().and_then(|v| v.upstream_model.clone()),
         "hints": view.map(|v| v.hints).unwrap_or_default(),
