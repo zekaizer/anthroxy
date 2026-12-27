@@ -29,8 +29,9 @@ The router mapped every reason it did not know to `end_turn`, this one too.
   `[DONE]` without a `finish_reason` close the message as before, and so does
   any other unknown reason: servers differ in both, and those answers are whole.
 - A backend with `kind = "anthropic"` is relayed as before. A stream of it that
-  ends without `message_stop` is an error in the console, the recording and the
-  statistics only.
+  ends without `message_stop`, or an answer without a `stop_reason`, which is how
+  vLLM ends one it aborted there, is an error in the console, the recording and
+  the statistics only.
 
 ## Consequences
 

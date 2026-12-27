@@ -52,9 +52,10 @@ pub struct Scan {
     pub error: Option<String>,
     /// Why the model stopped, as the response said it.
     pub stop_reason: Option<String>,
-    /// An event stream that carried nothing, or began a message without a
-    /// `message_stop` for it.
-    pub unfinished: bool,
+    /// What is missing from an answer that ended without an error: an event
+    /// stream that carried nothing or began a message without a `message_stop`
+    /// for it, or a message that never got a stop reason.
+    pub unfinished: Option<&'static str>,
 }
 
 /// A document larger than this is not kept for scanning.
@@ -67,6 +68,8 @@ pub struct UsageScanner {
     error: Option<String>,
     stop_reason: Option<String>,
     message: Message,
+    /// The body is or carries a message, which ends with a stop reason.
+    answer: bool,
 }
 
 /// How far an event stream got with its message.
@@ -107,6 +110,7 @@ impl UsageScanner {
             usage: None,
             error: None,
             stop_reason: None,
+            answer: false,
             message: if events {
                 Message::Awaited
             } else {
@@ -160,18 +164,31 @@ impl UsageScanner {
                     if document.get("error").is_some_and(|error| !error.is_null()) {
                         self.error = error_text(&document);
                     } else {
+                        self.answer =
+                            document.get("type").and_then(Value::as_str) == Some("message");
                         self.overlay(document.get("usage"), true);
                         self.stopped(document.get("stop_reason"));
                     }
                 }
             }
-            Body::Document(None) | Body::Unreadable => self.message = Message::Over,
+            Body::Document(None) | Body::Unreadable => {
+                self.message = Message::Over;
+                self.answer = false;
+            }
         }
+        let unfinished = if self.message != Message::Over {
+            Some("the backend ended the stream early, without `message_stop`")
+        } else if self.answer && self.stop_reason.is_none() {
+            // vLLM, for a request its engine gave up.
+            Some("the backend ended the answer without a `stop_reason`")
+        } else {
+            None
+        };
         Scan {
             usage: self.usage,
             error: self.error,
             stop_reason: self.stop_reason,
-            unfinished: self.message != Message::Over,
+            unfinished,
         }
     }
 
@@ -201,6 +218,7 @@ impl UsageScanner {
             match event.get("type").and_then(Value::as_str) {
                 Some("message_start") => {
                     self.message = Message::Open;
+                    self.answer = true;
                     self.overlay(event.pointer("/message/usage"), false);
                 }
                 Some("message_stop") => self.message = Message::Over,
@@ -300,6 +318,36 @@ mod tests {
 
     fn event(name: &str, data: &str) -> String {
         format!("event: {name}\ndata: {data}\n\n")
+    }
+
+    /// vLLM closes an answer its engine aborted with a `null` stop reason, on a
+    /// stream that ends as it should.
+    #[test]
+    fn an_answer_without_a_stop_reason_is_unfinished() {
+        let stream = |reason: &str| {
+            [
+                event("message_start", r#"{"type":"message_start","message":{"stop_reason":null,"usage":{"input_tokens":3}}}"#),
+                event("message_delta", &format!(r#"{{"type":"message_delta","delta":{{"stop_reason":{reason}}},"usage":{{"output_tokens":9}}}}"#)),
+                event("message_stop", r#"{"type":"message_stop"}"#),
+            ]
+            .concat()
+        };
+        let document = |reason: &str| {
+            format!(
+                r#"{{"id":"m","type":"message","content":[],"stop_reason":{reason},"usage":{{"input_tokens":1,"output_tokens":2}}}}"#
+            )
+        };
+        for (reason, unfinished) in [("null", true), (r#""end_turn""#, false)] {
+            let scans = [
+                scan(SSE, &[stream(reason).as_bytes()]),
+                scan(JSON, &[document(reason).as_bytes()]),
+            ];
+            for scan in scans {
+                assert_eq!(scan.unfinished.is_some(), unfinished, "{reason}: {scan:?}");
+            }
+        }
+        let count = scan(JSON, &[br#"{"input_tokens":3}"#]);
+        assert_eq!(count.unfinished, None, "a token count is no message");
     }
 
     #[test]

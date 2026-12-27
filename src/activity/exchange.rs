@@ -272,7 +272,8 @@ impl Exchange {
         let scan = scanner.finish();
         let failure = scan
             .error
-            .or_else(|| (status >= 400).then(|| cut(&String::from_utf8_lossy(body), 200)));
+            .or_else(|| (status >= 400).then(|| cut(&String::from_utf8_lossy(body), 200)))
+            .or(scan.unfinished.map(str::to_owned));
         let ttfb = self.elapsed_ms();
         self.update(|v| {
             v.status = Some(status);
@@ -380,10 +381,8 @@ impl<S> Tracked<S> {
             .unwrap_or_default();
         let failure = match &outcome {
             Some(Err(error)) => Some(error.clone()),
-            Some(Ok(())) if scan.error.is_none() && scan.unfinished => {
-                Some("the backend ended the stream early, without `message_stop`".to_owned())
-            }
-            _ => scan.error,
+            Some(Ok(())) => scan.error.or(scan.unfinished.map(str::to_owned)),
+            None => scan.error,
         }
         .map(|failure| exchange.failure.report(failure));
         if outcome.is_some() && failure.is_none() {
