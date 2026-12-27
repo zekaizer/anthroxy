@@ -1775,6 +1775,8 @@ async function showRequest(target, id, { opening, steps, wanted }) {
     rerender(target, drawn);
     if (!opening) return;
     target.scrollTop = 0;
+    // The line held was one of the request shown before.
+    reading.place = readingPlace();
     reveal(target);
     target.querySelector("h2").focus({ preventScroll: true });
   };
