@@ -172,6 +172,11 @@ impl Exchange {
         self.update(|v| v.recording = Some(entry));
     }
 
+    /// The backend was given up on after `attempts`.
+    pub fn unreachable(&self, attempts: u32) {
+        self.update(|v| v.attempts = Some(attempts));
+    }
+
     /// Response headers arrived from the backend.
     pub fn responded(
         &self,

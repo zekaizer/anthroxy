@@ -540,3 +540,19 @@ async fn a_credential_re_acquired_after_a_401_is_tracked_and_persisted() {
     let records = stats_records(&router.stats_dir, 1).await;
     assert!(records[0].credential_refreshed, "{:?}", records[0]);
 }
+
+#[tokio::test]
+async fn a_request_that_never_connected_keeps_its_attempts() {
+    let extra = "\n[upstream]\nretries = 2\nretry_backoff = \"1ms\"\n";
+    let router = TestRouter::start(&config_with_backend("http://127.0.0.1:1", extra)).await;
+    let res = router
+        .post("/v1/messages", &messages_body("fast"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    let view = finished(&router, &request_id(&res)).await;
+    assert_eq!(view.attempts, Some(3));
+    let records = stats_records(&router.stats_dir, 1).await;
+    assert_eq!(records[0].attempts, Some(3));
+}

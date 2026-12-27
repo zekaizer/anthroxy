@@ -318,6 +318,9 @@ async fn handle(
     {
         Ok(upstream) => upstream,
         Err(error) => {
+            if let UpstreamError::Transport { attempts, .. } = &error {
+                note(exchange, |e| e.unreachable(*attempts));
+            }
             record_failure(recorder, &error);
             return Err(error.into());
         }
