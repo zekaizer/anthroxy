@@ -97,7 +97,7 @@ function recordings(view, opened) {
   const removeAll = h("button", { type: "button", class: "danger", disabled: true }, "Delete all");
   let data = null;
   /// Groups of attempts drawn at most.
-  let limit = state.recordingsShown;
+  let limit = state.recordingsList.shown;
   const rows = new Map();
   /// Members of the groups whose earlier attempts are drawn.
   const unfolded = new Set();
@@ -109,6 +109,8 @@ function recordings(view, opened) {
   /// its row was when it was opened; null when it was not opened from there.
   let last = opened;
   let place = null;
+  /// Where the reader left the list for another tab, until it is drawn again.
+  let resume = opened ? null : state.recordingsList.place;
 
   const shown = () => {
     const needle = state.recordingsFilter.trim().toLowerCase();
@@ -328,7 +330,7 @@ function recordings(view, opened) {
       const below = lines[i + 1];
       return [e.name, { ...turn, repeatsPrompt: turn.head === e.name || !below || turns.get(below.name).head !== turn.head }];
     }));
-    state.recordingsShown = limit;
+    state.recordingsList.shown = limit;
     const hidden = grouped.length - drawn.length;
     // The rows can be fewer than the recordings twice over, so both say so.
     const folded = entries.length - grouped.length;
@@ -451,6 +453,8 @@ function recordings(view, opened) {
   let drawn = null;
   const load = async () => {
     await read();
+    // An answer that lands after the reader left the tab scrolls nothing.
+    if (!list.isConnected) return;
     // A redraw rebuilds the rows and reads the open recording's files again,
     // so a poll that found nothing new leaves the page alone.
     const signature = JSON.stringify(data);
@@ -460,11 +464,13 @@ function recordings(view, opened) {
     for (const e of data.entries) if (e.session) sessionNumber(e.session);
     const focused = rows.get(focusPlace(list)?.key);
     // `rerender` holds nothing at the top of the page.
-    const place = focused && window.scrollY === 0
+    const spot = focused && window.scrollY === 0
       ? { marks: [{ node: focused, within: null, top: focused.getBoundingClientRect().top, find: placeSelector(focused) }], y: 0 }
       : null;
-    draw(held());
-    holdPlace(place);
+    draw(held(), resume?.key);
+    holdPlace(spot);
+    resumePlace(list, resume);
+    resume = null;
     // What the open recording shows is read from the entry as it now stands.
     if (opened) open(opened);
   };
@@ -497,6 +503,7 @@ function recordings(view, opened) {
 
   const listPanel = panel("Recordings", [refresh, removeAll], h("div", { class: "controls" }, clearable(filter)), list);
   view.append(inspector, listPanel);
+  keepPlace(list, state.recordingsList);
   /// Whether the open recording is one the router is still writing, which is
   /// what makes it worth re-reading.
   const openIsRunning = () => {

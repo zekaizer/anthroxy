@@ -40,8 +40,9 @@ const state = {
   /// its place there, null for a list that was not scrolled.
   requestsList: { shown: LIST_PAGE, newest: null, place: null },
   recordingsFilter: keptView.recordingsFilter || "",
-  /// Rows the Recordings list draws.
-  recordingsShown: keptView.recordingsShown || LIST_PAGE,
+  /// The Recordings list as the reader left it: how many rows it draws, and
+  /// `place` as above.
+  recordingsList: { shown: keptView.recordingsShown || LIST_PAGE, place: null },
   recordingPart: "request",
   recordingView: "sections",
   requestSection: "prompt",
@@ -78,7 +79,7 @@ function keepView() {
       requestsFilter: state.requestsFilter,
       errorsOnly: state.errorsOnly,
       recordingsFilter: state.recordingsFilter,
-      recordingsShown: state.recordingsShown,
+      recordingsShown: state.recordingsList.shown,
       sessionNumbers: [...sessionNumbers],
       sessionHues: [...sessionHues],
     }));
@@ -229,6 +230,29 @@ function readingPlace() {
   // Reversed, for the innermost of those around the line.
   marks.reverse().sort((a, b) => a.outer - b.outer || a.away - b.away);
   return { marks, y: window.scrollY };
+}
+
+/// Notes in `list.place`, as the reader scrolls, which row of `box` is at the
+/// top of the window and where: once they are on another tab, the list and its
+/// place in the window are gone. A list that is hidden keeps the place it had.
+function keepPlace(box, list) {
+  const note = () => {
+    if (!box.isConnected) {
+      window.removeEventListener("scroll", note);
+      return;
+    }
+    if (!box.offsetHeight) return;
+    const top = (row) => row.getBoundingClientRect().top;
+    const row = window.scrollY > 0 && [...box.querySelectorAll("[data-key]")].find((row) => top(row) >= 0);
+    list.place = row ? { key: row.dataset.key, top: top(row) } : null;
+  };
+  window.addEventListener("scroll", note, { passive: true });
+}
+
+/// Puts the row a [`keepPlace`] note names back where it was in the window.
+function resumePlace(box, place) {
+  const row = place && keyed(box, place.key);
+  if (row) window.scrollBy(0, row.getBoundingClientRect().top - place.top);
 }
 
 const PLACES = "#view [data-key], #view [data-message]";
@@ -1582,8 +1606,7 @@ function requests(view, selected) {
   /// Puts a list the reader comes back to where they left it, the open
   /// request on screen.
   const settle = () => {
-    const left = resume && keyed(recent, resume.key);
-    if (left) window.scrollBy(0, left.getBoundingClientRect().top - resume.top);
+    resumePlace(recent, resume);
     resume = null;
     if (!selected) return;
     if (stacked()) {
@@ -1594,18 +1617,7 @@ function requests(view, selected) {
     if (row && !onScreen(row.getBoundingClientRect())) row.scrollIntoView({ block: "center" });
   };
 
-  // Kept as the reader scrolls: once they are on another tab, the list and
-  // its place in the window are gone.
-  const keepPlace = () => {
-    if (!recent.isConnected) {
-      window.removeEventListener("scroll", keepPlace);
-      return;
-    }
-    const top = (row) => row.getBoundingClientRect().top;
-    const row = window.scrollY > 0 && [...recent.querySelectorAll("[data-key]")].find((row) => top(row) >= 0);
-    list.place = row ? { key: row.dataset.key, top: top(row) } : null;
-  };
-  window.addEventListener("scroll", keepPlace, { passive: true });
+  keepPlace(recent, list);
 
   /// Opens `id` beside the list, or closes what is open for null. The row
   /// opened or closed stays where it is on screen, or is brought there; the
