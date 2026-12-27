@@ -1317,7 +1317,7 @@ function requests(view, selected) {
     // Beside an open detail the list has two thirds of the width, and the
     // detail has both numbers.
     const wide = !selected;
-    const columns = ["Time", "Result", "Model", wide && ["First byte", "num"], ["Duration", "num"], ["Prompt / output", "num"], wide && ["Cache read", "num"]].filter(Boolean);
+    const columns = ["Ended", "Result", "Model", wide && ["First byte", "num"], ["Duration", "num"], ["Prompt / output", "num"], wide && ["Cache read", "num"]].filter(Boolean);
     let day = null;
     const matching = data.recent.filter(matches);
     let above = null;
@@ -1325,12 +1325,12 @@ function requests(view, selected) {
       const head = run[0];
       // A clock alone is ambiguous once the router has run past midnight, and
       // a date on every row is the same date seventeen times.
-      const at = new Date(head.received_at).toDateString();
+      const at = new Date(endOf(head)).toDateString();
       if (at !== day) {
         day = at;
         // `above` is left alone: a day bar between two rows of one session is
         // not a break in the session.
-        rows.push(h("tr", { class: "daybar" }, h("td", { colspan: columns.length }, dayLabel(head.received_at))));
+        rows.push(h("tr", { class: "daybar" }, h("td", { colspan: columns.length }, dayLabel(endOf(head)))));
       }
       const barred = hasTurn(head);
       if (barred) {
@@ -1341,10 +1341,10 @@ function requests(view, selected) {
         const effort = v.effort && (!barred || v.effort !== head.effort) ? h("span", { class: "muted" }, ` · ${v.effort}`) : null;
         rows.push(openRow({ class: `clickable ${v.id === selected ? "selected" : ""}`, "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
           h("td", railCell(v.session, above && above.session, "flex"),
-            fmt.clock(v.received_at),
+            fmt.clock(endOf(v)),
             barred
               ? turnStep(v)
-              : h("div", { class: "sub" }, rel(v.received_at), v.session ? [" · ", sessionMark(v.session, narrowTo)] : null)),
+              : h("div", { class: "sub" }, rel(endOf(v)), v.session ? [" · ", sessionMark(v.session, narrowTo)] : null)),
           h("td", { class: "flex result" }, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null, " ", outcomeBadge(v),
             v.hint_count ? [" ", badge(`${v.hint_count} hint`, "warn")] : null,
             // The detail has the error with its type.
@@ -1418,7 +1418,7 @@ function requests(view, selected) {
   errorsOnly.addEventListener("change", () => { state.errorsOnly = errorsOnly.checked; shown = LIST_PAGE; draw(); });
 
   replace(master,
-    panel("Recent", h("span", { class: "muted" }, "newest first; kept in memory until restart"),
+    panel("Recent", h("span", { class: "muted" }, "last ended first; kept in memory until restart"),
       h("div", { class: "controls" }, clearable(filter), h("label", null, errorsOnly, " Errors only")),
       recent),
     detail);
@@ -1500,7 +1500,7 @@ function modelCell(v, after = null) {
   return [v.requested_model, after, h("div", { class: "sub" }, `→ ${v.model} (${v.matched})`)];
 }
 
-/// When a finished request ended.
+/// When a finished request ended, which is what the list is ordered by.
 function endOf(v) {
   return new Date(new Date(v.received_at).getTime() + v.duration_ms).toISOString();
 }
@@ -1517,7 +1517,7 @@ function hasTurn(v) {
   return Boolean(v.session || v.prompt);
 }
 
-/// The list, newest first, cut into runs of adjacent rows of one turn: one
+/// The list, last ended first, cut into runs of adjacent rows of one turn: one
 /// session and prompt, every row below the newest answering the one under
 /// it. A turn another session's requests interleave is drawn as several
 /// runs, each under its own bar. `answers` is the router's, by the rule the
@@ -1529,7 +1529,7 @@ function turnRuns(list) {
     const newer = run && run[run.length - 1];
     const carries = newer && hasTurn(v) && hasTurn(newer)
       && newer.answers && v.session === newer.session && v.prompt === newer.prompt
-      && new Date(v.received_at).toDateString() === new Date(newer.received_at).toDateString();
+      && new Date(endOf(v)).toDateString() === new Date(endOf(newer)).toDateString();
     if (carries) run.push(v);
     else runs.push(run = [v]);
   }
@@ -1548,7 +1548,7 @@ function turnBar(run, previous, columns, narrowTo) {
   const facts = [
     head.effort ? `effort ${head.effort}` : null,
     run.length > 1 ? `${run.length} requests` : null,
-    rel(head.received_at),
+    rel(endOf(head)),
   ].filter(Boolean);
   // Keyed by the request that opened the turn, which the run keeps as it grows.
   return h("tr", { class: "turnbar", "data-key": `turn:${opener.id}` },
