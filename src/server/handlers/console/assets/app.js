@@ -1280,6 +1280,13 @@ function requests(view, selected) {
     };
   };
 
+  const rowProps = (v) => ({
+    class: `clickable ${v.id === selected ? "selected" : ""}`,
+    "data-key": v.id,
+    "aria-label": rowLabel(v),
+    "aria-current": v.id === selected ? "true" : null,
+  });
+
   const drawFlight = () => {
     if (!data) return;
     const running = data.in_flight.filter(matcher());
@@ -1289,7 +1296,7 @@ function requests(view, selected) {
       ? table(
         ["Started", ["Elapsed", "num"], ["Last byte", "num"], "Status", "Model", ["First byte", "num"], ["Bytes", "num"]],
         running.map((v, i) =>
-          openRow({ class: `clickable ${v.id === selected ? "selected" : ""}`, "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
+          openRow(rowProps(v), () => go("requests", v.id),
             h("td", railCell(v.session, running[i - 1] && running[i - 1].session, "flex"),
               fmt.clock(v.received_at),
               v.session ? h("span", { class: "sub" }, " · ", sessionMark(v.session, narrowTo)) : null,
@@ -1339,7 +1346,7 @@ function requests(view, selected) {
       }
       for (const v of run) {
         const effort = v.effort && (!barred || v.effort !== head.effort) ? h("span", { class: "muted" }, ` · ${v.effort}`) : null;
-        rows.push(openRow({ class: `clickable ${v.id === selected ? "selected" : ""}`, "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
+        rows.push(openRow(rowProps(v), () => go("requests", v.id),
           h("td", railCell(v.session, above && above.session, "flex"),
             fmt.clock(endOf(v)),
             barred
@@ -1487,9 +1494,11 @@ function pathNote(v) {
   return v.path === "/v1/messages" ? null : h("div", { class: "sub" }, v.path);
 }
 
-/// What a screen reader hears in place of the rail's colour.
+/// What a screen reader hears for a row: what tells it from the others first,
+/// and last the session, whose rail is a colour.
 function rowLabel(v) {
-  return v.session ? `Request ${v.id}, session ${sessionNumber(v.session)}` : `Request ${v.id}`;
+  return [outcomeLabel(v), v.status, v.requested_model, sends(v), v.session && `session ${sessionNumber(v.session)}`]
+    .filter(Boolean).join(", ");
 }
 
 /// `after` follows the name the client sent, on its line.
