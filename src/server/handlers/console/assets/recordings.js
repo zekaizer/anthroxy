@@ -2011,7 +2011,8 @@ function foldOpenaiStream(frames) {
     out.events.set("chunk", (out.events.get("chunk") || 0) + 1);
     if (d.error) out.error = d.error;
     if (d.model) out.model = d.model;
-    if (d.usage) out.usage = d.usage;
+    // vLLM gives the cached tokens in the first and the last count alone.
+    if (d.usage) out.usage = { ...out.usage, ...Object.fromEntries(Object.entries(d.usage).filter(([, count]) => count !== null)) };
     for (const choice of d.choices || []) {
       const delta = choice.delta || {};
       reasoning += delta.reasoning_content || delta.reasoning || "";
