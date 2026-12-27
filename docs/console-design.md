@@ -28,6 +28,13 @@ a soft fill and a line — `--accent`, `--ok`, `--warn`, `--err` — with
 `--series-1…3` and `--critical`, which were validated as a set against
 `--surface`.
 
+Every text colour reads at 4.5:1 or better (WCAG AA for 12–13px text) on each
+fill it is drawn on, in both themes: `--faint` and `--muted` on `--surface`,
+`--surface-hover`, `--sunken`, `--bg` and a selected row's `--accent-soft`; each
+judgement colour on those and on its own soft fill; `--on-accent` on
+`--accent`. `--faint` is small print, not decoration: it carries what tells
+rows apart. Compute the ratios again when any of these changes.
+
 A number that is not on a scale usually means the rule is drawing something the
 components already draw. Reach for the component first.
 
