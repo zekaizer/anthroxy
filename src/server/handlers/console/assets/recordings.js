@@ -101,6 +101,8 @@ function recordings(view, opened) {
   const rows = new Map();
   /// Members of the groups whose earlier attempts are drawn.
   const unfolded = new Set();
+  /// The recording the router last refused to delete, as `{ name, message }`.
+  let refused = null;
   /// The first row of every group drawn, in order.
   let leads = [];
   /// The entry last opened, marked in the list, and how far down the window
@@ -169,6 +171,11 @@ function recordings(view, opened) {
       })];
   };
 
+  /// Why the recording in the row above was not deleted, below its Delete: a
+  /// narrow window shows only a part of the table's width.
+  const refusal = (message) => h("tr", null, h("td", { colspan: 3 }),
+    h("td", { colspan: 4, class: "error-text", role: "alert" }, `Not deleted: ${message}`));
+
   /// Groups drawn in order, each told the session of the row above it, so a
   /// run of rows in one session draws as one rail. Every group holds one
   /// session, so the run carries over from the group before.
@@ -176,7 +183,8 @@ function recordings(view, opened) {
     let previous = null;
     let day = null;
     return list.flatMap((group) => {
-      const drawn = groupRows(group, previous, view);
+      const drawn = groupRows(group, previous, view)
+        .flatMap((tr) => (tr.dataset.key === refused?.name ? [tr, refusal(refused.message)] : [tr]));
       previous = group[0].session;
       const at = dayLabel(group[0].at);
       if (at === day) return drawn;
@@ -220,21 +228,27 @@ function recordings(view, opened) {
       // What takes its place once it is gone, the nearest first.
       const near = [...repeats.map((repeat) => repeat.name), ...names.slice(at + 1), ...names.slice(0, at).reverse()];
       remove.disabled = true;
+      refused = null;
       try {
         await api(`/api/recordings/${encodeURIComponent(e.name)}`, { method: "DELETE" });
-        // Taken out here as well: a read leaves in what the router no longer
-        // lists.
-        data.entries = data.entries.filter((other) => other.name !== e.name);
-        data.total -= 1;
-        draw(true);
-        if (focused) rows.get(near.find((name) => rows.has(name)))?.focus({ preventScroll: true });
-        await poll();
-        if (opened === e.name) go("recordings");
       } catch (error) {
-        // The row survives a failed delete, so it takes another click.
-        remove.disabled = false;
-        if (!(error instanceof SignedOut)) replace(inspector, banner(error.message));
+        if (error instanceof SignedOut) return;
+        // A 404 is a recording that is gone already.
+        if (error.status !== 404) {
+          refused = { name: e.name, message: error.message };
+          draw(true);
+          if (focused) rows.get(e.name)?.querySelector("button.danger").focus({ preventScroll: true });
+          return;
+        }
       }
+      // Taken out here as well: a read leaves in what the router no longer
+      // lists.
+      data.entries = data.entries.filter((other) => other.name !== e.name);
+      data.total -= 1;
+      draw(true);
+      if (focused) rows.get(near.find((name) => rows.has(name)))?.focus({ preventScroll: true });
+      await poll();
+      if (opened === e.name) go("recordings");
     });
     const tr = openRow({
       class: `clickable ${e.name === last ? "selected" : ""}`,
