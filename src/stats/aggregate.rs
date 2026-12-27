@@ -356,8 +356,8 @@ impl Group {
         row.defaulted += u64::from(record.matched.as_deref() == Some("default"));
         if let Some(usage) = record.usage {
             // Counts come from upstream bodies: they saturate, never wrap.
-            row.input_tokens = row.input_tokens.saturating_add(usage.input);
-            row.output_tokens = row.output_tokens.saturating_add(usage.output);
+            row.input_tokens = row.input_tokens.saturating_add(usage.input.unwrap_or(0));
+            row.output_tokens = row.output_tokens.saturating_add(usage.output.unwrap_or(0));
             row.cache_read_tokens = row.cache_read_tokens.saturating_add(usage.cache_read);
             row.cache_creation_tokens = row
                 .cache_creation_tokens
@@ -378,7 +378,7 @@ impl Group {
             true,
             record.ttfb_ms,
             record.duration_ms,
-            record.usage.map(|u| u.output),
+            record.usage.and_then(|u| u.output),
         ) {
             self.generating_ms = self.generating_ms.saturating_add(sample.millis);
             self.generated = self.generated.saturating_add(sample.tokens);

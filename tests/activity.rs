@@ -110,8 +110,8 @@ async fn a_streamed_exchange_is_tracked_and_persisted_with_its_usage() {
     assert_eq!(view.status, Some(200));
     assert!(view.peer.is_some() && view.ttfb_ms.is_some());
     let usage = Some(TokenUsage {
-        input: 12,
-        output: 9,
+        input: Some(12),
+        output: Some(9),
         cache_read: 300,
         cache_creation: 4,
         cache_reported: true,
@@ -369,8 +369,8 @@ async fn an_openai_stream_reports_the_usage_the_client_received() {
     assert_eq!(
         view.usage,
         Some(TokenUsage {
-            input: 21,
-            output: 8,
+            input: Some(21),
+            output: Some(8),
             ..TokenUsage::default()
         })
     );

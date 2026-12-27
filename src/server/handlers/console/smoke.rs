@@ -98,7 +98,7 @@ pub async fn smoke(
         complete,
         ttfb_ms,
         Some(duration_ms),
-        scan.usage.map(|usage| usage.output),
+        scan.usage.and_then(|usage| usage.output),
     )
     .map(Generation::tokens_per_second);
     let view = app.activity.find(id.as_str());

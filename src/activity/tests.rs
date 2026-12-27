@@ -92,8 +92,8 @@ async fn a_streamed_exchange_moves_from_in_flight_to_recent_with_its_usage() {
     assert_eq!(
         view.usage,
         Some(TokenUsage {
-            input: 9,
-            output: 5,
+            input: Some(9),
+            output: Some(5),
             cache_read: 90,
             cache_creation: 0,
             cache_reported: true,
@@ -241,7 +241,7 @@ fn router_failures_upstream_errors_and_buffered_bodies() {
     );
     let view = activity.find("rtr_doc").unwrap();
     assert_eq!(view.outcome, Some(Outcome::Complete));
-    assert_eq!(view.usage.map(|u| u.output), Some(2));
+    assert_eq!(view.usage.and_then(|u| u.output), Some(2));
     assert!(view.ttfb_ms.is_some());
 
     let recent: Vec<String> = activity.recent().iter().map(|v| v.id.clone()).collect();

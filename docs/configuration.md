@@ -392,9 +392,10 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   (`complete`, `error`, `client_disconnected`, or `asked_to_resend` for a
   request refused for its [message thread](claude-code.md#message-threads),
   which no figure counts) and token usage (input, output, cache read, cache
-  write). Message content, error bodies and headers are never written. Daily
-  files older than `stats.retention` are deleted with the body log sweep.
-  `count_tokens` and `/v1/models` are not counted.
+  write; input or output is `null` when the backend did not give it, as in a
+  stream cut before its end). Message content, error bodies and headers are
+  never written. Daily files older than `stats.retention` are deleted with the
+  body log sweep. `count_tokens` and `/v1/models` are not counted.
 
 ### Intercepting
 

@@ -30,8 +30,8 @@ fn record(at: &str, model: Option<&str>) -> StatsRecord {
         bytes: 10,
         outcome: Outcome::Complete,
         usage: Some(TokenUsage {
-            input: 10,
-            output: 50,
+            input: Some(10),
+            output: Some(50),
             cache_read: 80,
             cache_creation: 10,
             cache_reported: true,
@@ -184,7 +184,7 @@ fn aggregation_by_model_and_day() {
     let mut left = record("2026-09-11T09:30:00Z", Some("fast"));
     left.outcome = Outcome::ClientDisconnected;
     left.usage = Some(TokenUsage {
-        input: 5,
+        input: Some(5),
         ..TokenUsage::default()
     });
     records.push(left);
@@ -270,8 +270,8 @@ fn aggregation_by_model_and_day() {
 fn token_totals_saturate_instead_of_wrapping() {
     let mut a = record("2026-09-21T10:00:00Z", Some("m"));
     a.usage = Some(TokenUsage {
-        input: u64::MAX,
-        output: u64::MAX,
+        input: Some(u64::MAX),
+        output: Some(u64::MAX),
         cache_read: u64::MAX,
         cache_creation: u64::MAX,
         cache_reported: true,
@@ -511,16 +511,16 @@ fn a_hit_rate_counts_only_the_requests_that_reported_caching() {
     // failing, which is the opposite of what happened.
     let mut silent = record("2026-09-11T10:00:00Z", Some("fast"));
     silent.usage = Some(TokenUsage {
-        input: 900,
-        output: 50,
+        input: Some(900),
+        output: Some(50),
         cache_read: 0,
         cache_creation: 0,
         cache_reported: false,
     });
     let mut telling = record("2026-09-11T10:01:00Z", Some("fast"));
     telling.usage = Some(TokenUsage {
-        input: 20,
-        output: 50,
+        input: Some(20),
+        output: Some(50),
         cache_read: 80,
         cache_creation: 0,
         cache_reported: true,
