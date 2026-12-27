@@ -675,6 +675,12 @@ function outcomeBadge(view) {
   return badge(label, { "in flight": "info", complete: "ok", "client left": "warn", "asked to resend": "" }[label] ?? "err");
 }
 
+/// An error as a list shows it, without the type the badge beside it stands
+/// for.
+function briefError(error) {
+  return error.replace(/^\w+_error: /, "");
+}
+
 /// The status of an exchange, coloured unless the router asked the client to
 /// resend: that 400 is a step of a turn that goes on.
 function exchangeStatus(view) {
@@ -1488,7 +1494,7 @@ function requests(view, selected) {
           h("td", { class: "flex result" }, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null, " ", outcomeBadge(v),
             v.hint_count ? [" ", badge(`${v.hint_count} hint`, "warn")] : null,
             // The detail has the error with its type.
-            v.error ? h("div", { class: "sub clamp", title: v.error }, v.error.replace(/^\w+_error: /, "")) : null),
+            v.error ? h("div", { class: "sub clamp", title: v.error }, briefError(v.error)) : null),
           h("td", { class: "mono model flex" }, modelCell(v, effort), backendLine(v), pathNote(v),
             v.source === "console" ? h("div", null, kindBadge("console")) : null),
           wide ? h("td", { class: "num" }, fmt.ms(v.ttfb_ms)) : null,
@@ -1709,12 +1715,13 @@ function rowLabel(v) {
     .filter(Boolean).join(", ");
 }
 
-/// `after` follows the name the client sent, on its line.
+/// `after` follows the name the client sent, on its line. A recording does not
+/// say how the name `matched`.
 function modelCell(v, after = null) {
   if (!v.requested_model) return "–";
   if (!v.model) return [v.requested_model, after, h("div", { class: "sub" }, "no route")];
   if (v.model === v.requested_model) return [v.model, after];
-  return [v.requested_model, after, h("div", { class: "sub" }, `→ ${v.model} (${v.matched})`)];
+  return [v.requested_model, after, h("div", { class: "sub" }, `→ ${v.model}${v.matched ? ` (${v.matched})` : ""}`)];
 }
 
 /// When a finished request ended, which is what the list is ordered by.

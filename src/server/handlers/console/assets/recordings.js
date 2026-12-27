@@ -116,7 +116,7 @@ function recordings(view, opened) {
 
   const shown = () => {
     const needle = state.recordingsFilter.trim().toLowerCase();
-    return data.entries.filter((e) => matchesFilter(needle, e, [e.name, e.prompt, e.step, e.model, e.upstream_model, e.backend, e.path,
+    return data.entries.filter((e) => matchesFilter(needle, e, [e.name, e.prompt, e.step, e.requested_model, e.model, e.upstream_model, e.backend, e.path,
       e.stream === false ? WHOLE : null, recordedLabel(e)[0], upstreamReason(e) && e.outcome, failureReason(e)]));
   };
 
@@ -258,7 +258,7 @@ function recordings(view, opened) {
       class: `clickable ${e.name === last ? "selected" : ""}`,
       "data-key": e.name,
       "aria-current": e.name === last ? "true" : null,
-      "aria-label": [recordedLabel(e)[0], e.status, e.model, entryName(e), e.session ? `session ${sessionNumber(e.session)}` : null]
+      "aria-label": [recordedLabel(e)[0], e.status, e.requested_model, entryName(e), e.session ? `session ${sessionNumber(e.session)}` : null]
         .filter(Boolean).join(", "),
     }, () => go("recordings", e.name),
       h("td", railCell(e.session, previous),
@@ -277,7 +277,7 @@ function recordings(view, opened) {
         // The toggle is on the facts line, not the prompt above it: that one
         // is clipped, which would hide it.
         h("div", { class: "sub entry-facts" }, entryFacts(e, toggle))),
-      h("td", { class: "mono nowrap" }, e.model || "–", h("div", { class: "sub" }, e.backend || "")),
+      h("td", { class: "mono nowrap" }, modelCell(e), h("div", { class: "sub" }, e.backend || "")),
       h("td", null, statusBadge(e.status)),
       h("td", null, entryOutcome(e)),
       h("td", { class: "num" }, fmt.bytes(e.bytes)),
@@ -578,11 +578,11 @@ function recordedLabel(m) {
   return [m.outcome, "err"];
 }
 
-/// The badge, plus the reason for a failure on one line; the open recording
-/// has it in full.
+/// The badge, plus the reason for a failure on one line, as Requests draws it;
+/// the open recording has it in full.
 function entryOutcome(e) {
   const reason = failureReason(e);
-  return [recordedOutcome(e), reason ? h("div", { class: "sub one-line", title: reason }, reason) : null];
+  return [recordedOutcome(e), reason ? h("div", { class: "sub one-line", title: reason }, briefError(reason)) : null];
 }
 
 /// Why the upstream failed, for a recording that ended so.
@@ -593,7 +593,7 @@ function upstreamReason(m) {
 /// Why the exchange failed, where its recording says; null otherwise.
 function failureReason(m) {
   if (!m.outcome) return m.unreadable || beingWritten(m) ? null : CUT_OFF;
-  return upstreamReason(m);
+  return upstreamReason(m) || m.error || null;
 }
 
 /// What the entry sends: the prompt for the request that opens a turn, what
