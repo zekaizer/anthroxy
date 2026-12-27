@@ -685,16 +685,15 @@ function askFirst(cost, label, run) {
 
 function rawView(exchange, file) {
   if (!file) return missingFile(exchange);
+  const text = file.name.endsWith(".json") ? prettyJson(file.text) : file.text;
   // Cut by characters, said in characters: one byte count for the file is
   // enough, and a multibyte file would make two of them disagree.
-  const cut = file.text.length > SHOWN_CHARS;
-  const shown = cut ? file.text.slice(0, SHOWN_CHARS) : file.text;
+  const cut = text.length > SHOWN_CHARS;
   return [
-    h("p", { class: "note" }, h("code", null, file.name), `, ${fmt.bytes(file.bytes)}, exactly as recorded.`),
-    cut ? banner(`Showing the first ${fmt.int(SHOWN_CHARS)} of ${fmt.int(file.text.length)} characters.`, "info") : null,
-    // Not indented: a parse and a re-print writes 1.0 as 1 and rounds a large
-    // integer.
-    capPre(shown, ""),
+    h("p", { class: "note" }, h("code", null, file.name), `, ${fmt.bytes(file.bytes)}, `,
+      text === file.text ? "exactly as recorded." : "every value as recorded; only the line breaks and spaces between them are the console's."),
+    cut ? banner(`Showing the first ${fmt.int(SHOWN_CHARS)} of ${fmt.int(text.length)} characters.`, "info") : null,
+    capPre(cut ? text.slice(0, SHOWN_CHARS) : text, ""),
   ];
 }
 

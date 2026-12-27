@@ -1789,12 +1789,50 @@ function tokenFacts(usage) {
       : "the backend reported no cache counters")];
 }
 
+/// JSON laid out in lines with every value as it was written, which a parse
+/// and a re-print does not keep: 1.0 becomes 1, a large integer is rounded.
+/// Text that is not JSON is returned as it is.
 function prettyJson(text) {
   try {
-    return JSON.stringify(JSON.parse(text), null, 2);
+    JSON.parse(text);
   } catch {
     return text;
   }
+  const out = [];
+  let depth = 0;
+  let opened = false;
+  const line = () => `\n${"  ".repeat(depth)}`;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (" \n\r\t".includes(c)) continue;
+    if (c === "}" || c === "]") {
+      depth--;
+      out.push(opened ? c : line() + c);
+      opened = false;
+      continue;
+    }
+    if (opened) out.push(line());
+    opened = c === "{" || c === "[";
+    if (opened) {
+      depth++;
+      out.push(c);
+    } else if (c === ",") {
+      out.push(c, line());
+    } else if (c === ":") {
+      out.push(": ");
+    } else {
+      let end = i + 1;
+      if (c === '"') {
+        while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+        end++;
+      } else {
+        while (end < text.length && !", \n\r\t]}".includes(text[end])) end++;
+      }
+      out.push(text.slice(i, end));
+      i = end - 1;
+    }
+  }
+  return out.join("");
 }
 
 // ---------------------------------------------------------------- statistics
