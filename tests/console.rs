@@ -1060,6 +1060,47 @@ async fn recordings_can_be_listed_read_and_deleted() {
     assert_eq!(api(&router, "/api/recordings").await["entries"], json!([]));
 }
 
+/// The console folds a request sent again under the one it repeats, which the
+/// prompt and the message count alone cannot tell from a request that differs
+/// further down.
+#[tokio::test]
+async fn a_recording_says_whether_its_request_is_one_sent_before() {
+    let upstream = MockUpstream::start(echo).await;
+    let dir = tempfile::tempdir().unwrap();
+    let extra = format!("\n[logging]\nbody_dir = \"{}\"\n", dir.path().display());
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), &extra)).await;
+    let mut other = messages_body("fast");
+    other["system"] = json!("another system prompt");
+    let mut ids = Vec::new();
+    for body in [messages_body("fast"), messages_body("fast"), other] {
+        let res = router.post("/v1/messages", &body).send().await.unwrap();
+        ids.push(res.headers()["x-request-id"].to_str().unwrap().to_owned());
+        let _ = res.text().await;
+    }
+    let mut listing = Value::Null;
+    for _ in 0..200 {
+        listing = api(&router, "/api/recordings").await;
+        let entries = listing["entries"].as_array().unwrap();
+        if entries.len() == 3 && entries.iter().all(|e| e["outcome"].is_string()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sha256 = |id: &String| {
+        listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["request_id"] == id.as_str())
+            .and_then(|e| e["request_sha256"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(sha256(&ids[0]).len(), 64, "{listing}");
+    assert_eq!(sha256(&ids[0]), sha256(&ids[1]));
+    assert_ne!(sha256(&ids[0]), sha256(&ids[2]));
+}
+
 /// The header's one job is to say whether anything is wrong, so `/api/status`
 /// has to answer that without the reader opening a table.
 #[tokio::test]

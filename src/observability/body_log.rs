@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 use crate::private_fs::{PendingWrite, append_private, create_dir_private, write_private};
 use crate::server::relay::RelayOutcome;
-use crate::upstream::{DroppedHeader, SentHeader};
+use crate::upstream::{DroppedHeader, SentHeader, sha256_hex};
 
 #[derive(Debug, Clone)]
 pub struct BodyLog {
@@ -62,6 +62,8 @@ pub struct RequestRecord {
 struct Meta {
     #[serde(flatten)]
     request: RequestRecord,
+    /// SHA-256 of `request.json`, in hex.
+    request_sha256: String,
     /// Present once response headers arrived.
     #[serde(flatten)]
     response: Option<ResponseMeta>,
@@ -177,6 +179,7 @@ impl BodyLog {
         ));
         let meta = Meta {
             request: record,
+            request_sha256: sha256_hex(body),
             response: None,
             end: None,
         };
@@ -224,6 +227,7 @@ pub struct EntrySummary {
     pub files: Vec<String>,
     pub path: Option<String>,
     pub model: Option<String>,
+    pub upstream_model: Option<String>,
     pub backend: Option<String>,
     pub status: Option<u16>,
     pub outcome: Option<String>,
@@ -240,6 +244,9 @@ pub struct EntrySummary {
     pub answers: bool,
     /// Claude Code's `x-claude-code-session-id` request header.
     pub session: Option<String>,
+    /// SHA-256 of `request.json`, which says whether two entries sent the
+    /// same request; absent in entries recorded before the field existed.
+    pub request_sha256: Option<String>,
     /// `meta.json` is there but does not read as JSON, so every field above
     /// it fills is empty for want of a value, not because the router had
     /// none. An entry still being written has no `meta.json` and is not this.
@@ -305,6 +312,7 @@ impl BodyLog {
             files,
             path: text("path"),
             model: text("model"),
+            upstream_model: text("upstream_model"),
             backend: text("backend"),
             status: meta
                 .get("status")
@@ -320,6 +328,7 @@ impl BodyLog {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             session: text("session"),
+            request_sha256: text("request_sha256"),
             unreadable: unreadable_meta,
             name,
         }
@@ -748,7 +757,7 @@ mod tests {
             std::fs::create_dir(&entry).unwrap();
             std::fs::write(
                 entry.join("meta.json"),
-                format!(r#"{{"model": "fast", "backend": "mock", "path": "/v1/messages", "status": {status}, "outcome": "complete", "stream": true, "messages": 3, "prompt": "Read it", "step": "returns Read", "answers": true, "session": "s-1", "request_headers": []}}"#),
+                format!(r#"{{"model": "fast", "upstream_model": "up-fast", "request_sha256": "ab12", "backend": "mock", "path": "/v1/messages", "status": {status}, "outcome": "complete", "stream": true, "messages": 3, "prompt": "Read it", "step": "returns Read", "answers": true, "session": "s-1", "request_headers": []}}"#),
             )
             .unwrap();
             std::fs::write(entry.join("request.json"), "{}").unwrap();
@@ -771,6 +780,8 @@ mod tests {
         assert_eq!(newest.files, ["meta.json", "request.json"]);
         assert_eq!(newest.status, Some(400));
         assert_eq!(newest.model.as_deref(), Some("fast"));
+        assert_eq!(newest.upstream_model.as_deref(), Some("up-fast"));
+        assert_eq!(newest.request_sha256.as_deref(), Some("ab12"));
         assert_eq!(newest.messages, Some(3));
         assert_eq!(newest.prompt.as_deref(), Some("Read it"));
         assert_eq!(newest.step.as_deref(), Some("returns Read"));

@@ -322,7 +322,7 @@ fn without_userinfo(url: &str) -> String {
     }
 }
 
-fn sha256_hex(body: &[u8]) -> String {
+pub(crate) fn sha256_hex(body: &[u8]) -> String {
     use std::fmt::Write;
     ring::digest::digest(&ring::digest::SHA256, body)
         .as_ref()
