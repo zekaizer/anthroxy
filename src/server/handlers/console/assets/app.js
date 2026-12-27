@@ -1594,6 +1594,14 @@ function dayLabel(at) {
   return date;
 }
 
+/// When the last byte came, unless the answer completed with it: a stream that
+/// stood still before its client left or a timeout ended it.
+function lastByte(v) {
+  if (!v.outcome) return [", last byte ", rel(v.last_byte_at)];
+  const still = new Date(endOf(v)) - new Date(v.last_byte_at);
+  return v.outcome !== "complete" && still >= 1000 ? `, last byte ${fmt.ms(still)} before the end` : null;
+}
+
 /// The whole prompt: what the backend read anew, from its cache, and into it.
 /// Null for a backend that reported none of them.
 function promptTokens(usage) {
@@ -1769,7 +1777,7 @@ async function showRequest(target, id, { opening, steps, wanted }) {
         fact("Status", v.status === null ? "–" : `${v.status}${v.attempts ? ` after ${v.attempts} attempt(s)` : ""}${v.credential_refreshed ? ", one re-sent with a re-acquired credential" : ""}`),
         fact("Timing", [`headers ${fmt.ms(v.latency_ms)}, first token ${fmt.ms(v.ttfb_ms)}, `,
           v.outcome ? `total ${fmt.ms(v.duration_ms)}` : ["running for ", since(v.received_at, "ms")],
-          v.outcome || !v.last_byte_at ? null : [", last byte ", rel(v.last_byte_at)]]),
+          v.last_byte_at ? lastByte(v) : null]),
         v.stop_reason ? fact("Stop reason", h("span", { class: "mono" }, v.stop_reason)) : null,
         fact("Tokens", v.usage ? tokenFacts(v.usage) : v.outcome ? "not reported" : "not read yet"),
         // Measured only on streamed answers that complete.
