@@ -5,6 +5,7 @@
 
 const TOKEN_KEY = "anthroxy.token";
 const SMOKE_MODEL_KEY = "anthroxy.smoke.model";
+const VIEW_KEY = "anthroxy.view";
 const TABS = [
   ["overview", "Overview"],
   ["requests", "Requests"],
@@ -19,6 +20,9 @@ const TABS = [
 /// how a list of hundreds is searched, not the scrollbar.
 const LIST_PAGE = 25;
 
+/// What the tab showed before a reload; see [`keepView`].
+const keptView = readKeptView();
+
 const state = {
   token: null,
   status: null,
@@ -29,9 +33,9 @@ const state = {
   /// Models the statistics draw against one another, in the order picked.
   statsCompared: [],
   envFormat: "sh",
-  requestsFilter: "",
-  errorsOnly: false,
-  recordingsFilter: "",
+  requestsFilter: keptView.requestsFilter || "",
+  errorsOnly: Boolean(keptView.errorsOnly),
+  recordingsFilter: keptView.recordingsFilter || "",
   recordingPart: "request",
   recordingView: "sections",
   requestSection: "prompt",
@@ -48,6 +52,32 @@ const state = {
 const root = document.getElementById("app");
 
 class SignedOut extends Error {}
+
+function readKeptView() {
+  try {
+    return JSON.parse(sessionStorage.getItem(VIEW_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+/// Keeps the filters, and the number and hue each session was given, for a
+/// reload of this tab: "s3" has to go on meaning the same session.
+function keepView() {
+  try {
+    sessionStorage.setItem(VIEW_KEY, JSON.stringify({
+      requestsFilter: state.requestsFilter,
+      errorsOnly: state.errorsOnly,
+      recordingsFilter: state.recordingsFilter,
+      sessionNumbers: [...sessionNumbers],
+      sessionHues: [...sessionHues],
+    }));
+  } catch {
+    // Storage can be off; a reload then starts afresh.
+  }
+}
+
+window.addEventListener("pagehide", keepView);
 
 // ---------------------------------------------------------------- DOM
 
@@ -317,7 +347,7 @@ function tag(text) {
 /// list are opposite on the wheel so two fresh sessions do not look alike.
 const SESSION_HUES = [252, 70, 288, 178, 324, 102];
 
-const sessionHues = new Map();
+const sessionHues = new Map(keptView.sessionHues);
 
 function hueGap(a, b) {
   const d = Math.abs(a - b) % 360;
@@ -345,7 +375,7 @@ function sessionHue(id) {
   return best;
 }
 
-const sessionNumbers = new Map();
+const sessionNumbers = new Map(keptView.sessionNumbers);
 
 /// Sessions counted in the order the console first draws one. A colour cannot
 /// be said out loud and the palette wraps around; the number is what tells
@@ -366,6 +396,18 @@ function railCell(session, previous) {
   if (!session) return { class: "nowrap rail" };
   const start = session === previous ? "" : " rail-start";
   return { class: `nowrap rail hue-${sessionHue(session)}${start}`, "data-session": session };
+}
+
+/// Whether a list's filter lets a record through. `needle` is trimmed and in
+/// lower case, and an empty one lets everything through. "s3" is the session
+/// drawn as s3, and a bare three-digit number is the status and nothing else;
+/// any other text is looked for in `fields`, the session's id and the status.
+function matchesFilter(needle, { session, status }, fields) {
+  if (!needle) return true;
+  if (/^s\d+$/.test(needle)) return sessionNumbers.get(session) === Number(needle.slice(1));
+  if (/^\d{3}$/.test(needle)) return String(status) === needle;
+  return [...fields, session, status]
+    .some((field) => field !== null && field !== undefined && String(field).toLowerCase().includes(needle));
 }
 
 /// The session's number, among the small print under the row's time. The rail
@@ -1211,7 +1253,7 @@ function aliasesSnippet(status) {
 // ---------------------------------------------------------------- requests
 
 function requests(view, selected) {
-  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, model, effort, backend, id, session, status or outcome", value: state.requestsFilter });
+  const filter = h("input", { type: "text", placeholder: "Filter by session (s3), status (503), prompt, tool, error, model, backend, effort or id", value: state.requestsFilter });
   const narrowTo = (session) => {
     filter.value = session;
     state.requestsFilter = session;
@@ -1233,10 +1275,8 @@ function requests(view, selected) {
     const needle = filter.value.trim().toLowerCase();
     return (v) => {
       if (errorsOnly.checked && v.outcome !== "error") return false;
-      if (!needle) return true;
-      return [v.id, v.requested_model, v.model, v.backend, v.upstream_model, v.status, v.peer, v.session, v.effort, v.prompt, v.step,
-        v.source, outcomeLabel(v), v.error]
-        .some((field) => field !== null && field !== undefined && String(field).toLowerCase().includes(needle));
+      return matchesFilter(needle, v, [v.id, v.requested_model, v.model, v.backend, v.upstream_model, v.peer, v.effort, v.prompt, v.step,
+        v.source, outcomeLabel(v), v.error]);
     };
   };
 
