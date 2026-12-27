@@ -658,4 +658,5 @@ img.thumb { display: block; max-width: min(100%, 320px); max-height: 240px; bord
   section.panel { padding: var(--space-2) var(--space-3) var(--space-3); }
   dl.facts, .detail dl.facts { grid-template-columns: 1fr; }
   dl.facts dt { margin-top: var(--space-1); }
+  details.item > summary { flex-wrap: wrap; }
 }

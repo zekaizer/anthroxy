@@ -727,7 +727,16 @@ function requestView(exchange) {
   const show = (id) => {
     state.requestSection = id;
     const needle = lowered(state.requestFind.trim());
-    const ctx = { ...links, needle, reveal };
+    const ctx = {
+      ...links,
+      needle,
+      reveal,
+      inPlace: (index) => {
+        showWhole();
+        reveal(index);
+      },
+      openMessages: () => show("messages"),
+    };
     replace(found, needle
       ? `${sections.reduce((n, s) => n + (s.filters === false ? 0 : matching(s.items, needle).length), 0)} matching item(s)`
       : "");
@@ -742,15 +751,16 @@ function requestView(exchange) {
     }));
     replace(content, sections.find((s) => s.id === id).render(ctx));
   };
+  const showWhole = () => {
+    state.requestFind = "";
+    find.value = "";
+    show("messages");
+  };
   /// Opens message `index` and goes to it, or to the block in it that
   /// `selector` names.
   const reveal = (index, selector) => {
     const shownMessage = () => content.querySelector(`[data-message="${index}"]`);
-    if (!shownMessage()) {
-      state.requestFind = "";
-      find.value = "";
-      show("messages");
-    }
+    if (!shownMessage()) showWhole();
     const message = shownMessage();
     if (!message) return;
     message.open = true;
@@ -1059,6 +1069,12 @@ function promptSection(exchange, doc, prompt, ctx) {
   }
   const m = doc.messages[prompt.position];
   const after = doc.messages.slice(prompt.position + 1);
+  if (ctx.needle && ![m, ...after].some((item) => item.find.includes(ctx.needle))) {
+    const elsewhere = doc.messages.filter((item) => item.find.includes(ctx.needle)).length;
+    return h("p", { class: "note" }, "No message of this turn contains the text", elsewhere
+      ? ["; ", h("button", { type: "button", class: "link", onclick: ctx.openMessages }, `${elsewhere} in Messages`), elsewhere > 1 ? " do." : " does."]
+      : ", nor does any other message.");
+  }
   const calls = after.reduce((n, next) => n + next.blocks.filter((b) => b.kind === "tool_use").length, 0);
   const reminders = m.blocks.reduce((n, b) => n + (b.kind === "text" ? (b.text.match(REMINDER) || []).length : 0), 0);
   const told = [`Message #${m.index} of ${doc.messages.length}`];
@@ -1081,7 +1097,8 @@ function promptSection(exchange, doc, prompt, ctx) {
 function messagesSection(doc, shown, ctx) {
   return [
     ctx.needle ? h("p", { class: "note" }, matchNote(shown.length, `of ${doc.messages.length} message(s) contain the text`)) : null,
-    shown.map((m, i) => messageItem(m, ctx, Boolean(ctx.needle) && i < UNFOLDED_MATCHES)),
+    shown.map((m, i) => messageItem(m, ctx, Boolean(ctx.needle) && i < UNFOLDED_MATCHES,
+      ctx.needle ? h("button", { type: "button", class: "link small", onclick: () => ctx.inPlace(m.index) }, "show in place") : null)),
   ];
 }
 
@@ -1311,11 +1328,13 @@ function diffView(now, before, diff, ctx) {
 
 // ---------------------------------------------------------------- messages
 
-function messageItem(m, ctx, open) {
+/// `action` is a control at the end of the message's line.
+function messageItem(m, ctx, open, action) {
   return lazyDetails({ class: `item message role-${m.role}`, "data-message": m.index },
     [roleBadge(m.role), h("span", { class: "mono muted" }, `#${m.index}`),
       h("span", { class: "kinds" }, blockKinds(m.blocks, ctx)),
       h("span", { class: "preview" }, marked(messagePreview(m.blocks), ctx.needle)),
+      action,
       h("span", { class: "size" }, fmt.bytes(m.bytes))],
     () => m.blocks.map((b) => blockView(b, ctx)), open);
 }
