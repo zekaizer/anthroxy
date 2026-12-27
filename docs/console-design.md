@@ -20,6 +20,10 @@ change with the theme.
 | Control height | `--control-h` 30, `--control-h-sm` 24 |
 | Elevation | `--elev-1`, `--elev-2` |
 
+`--page-top` is where content starts below the sticky header, whose height
+`app.js` measures into `--header-h`. The page's scroll padding and every sticky
+column use it, so nothing needs a scroll margin of its own.
+
 Colour comes in named roles, never as a literal: surfaces (`--bg`, `--surface`,
 `--surface-hover`, `--sunken`), text (`--text`, `--muted`, `--faint`), lines
 (`--line`, `--line-strong`), and four judgement families each with a foreground,
