@@ -410,9 +410,22 @@ function recordings(view, opened) {
   /// has the focus.
   const held = () => Boolean(opened) || window.scrollY > 0 || rows.has(focusPlace(list)?.key);
 
+  /// Reads the list. The router lists the newest only, so under rows being
+  /// read the entries at hand that are older than its last stay listed, as many
+  /// as it says there still are: the oldest are the first its retention deletes.
+  const read = async () => {
+    const fresh = await api("/api/recordings");
+    const older = fresh.total - fresh.entries.length;
+    if (data && older > 0 && held()) {
+      const end = fresh.entries[fresh.entries.length - 1].name;
+      fresh.entries.push(...data.entries.filter((e) => e.name < end).slice(0, older));
+    }
+    data = fresh;
+  };
+
   let drawn = null;
   const load = async () => {
-    data = await api("/api/recordings");
+    await read();
     // A redraw rebuilds the rows and reads the open recording's files again,
     // so a poll that found nothing new leaves the page alone.
     const signature = JSON.stringify(data);
@@ -469,7 +482,7 @@ function recordings(view, opened) {
   /// for it.
   const reread = async () => {
     try {
-      data = await api("/api/recordings");
+      await read();
     } catch {
       return false;
     }
