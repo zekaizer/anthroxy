@@ -392,8 +392,6 @@ async fn handle(
     let body = if status.is_client_error() || status.is_server_error() {
         // Buffered whole, since hints are read from it and it may be reworded (ADR-0020, ADR-0025).
         let raw = read_all(upstream, &backend.name, &mut recorder).await?;
-        // The backend's status says that it failed.
-        finish_recording(recorder, &RelayOutcome::Complete);
         tracing::warn!(
             status = status.as_u16(),
             bytes = raw.len(),
@@ -434,17 +432,21 @@ async fn handle(
                         (Bytes::from(body), Some("application/json".to_owned()))
                     }
                     ReplyBody::ForClient => {
-                        return Err(RouterError::refused(
-                            &backend.name,
-                            refusal.failure,
-                            &images_refused,
-                        ));
+                        let error =
+                            RouterError::refused(&backend.name, refusal.failure, &images_refused);
+                        if let Some(recorder) = recorder {
+                            recorder.refused(Some(&error.to_string()));
+                        }
+                        return Err(error);
                     }
                 }
             }
         };
-        if let Some(exchange) = exchange.take() {
-            exchange.finish_body(answered.as_u16(), &bytes, content_type.as_deref());
+        let error = exchange.take().and_then(|exchange| {
+            exchange.finish_body(answered.as_u16(), &bytes, content_type.as_deref())
+        });
+        if let Some(recorder) = recorder {
+            recorder.refused(error.as_deref());
         }
         Body::from(bytes)
     } else {

@@ -14,6 +14,7 @@ use tokio::sync::watch;
 
 use crate::private_fs::{PendingWrite, append_private, create_dir_private, write_private};
 use crate::server::relay::RelayOutcome;
+use crate::text::{cut, one_line};
 use crate::upstream::{DroppedHeader, SentHeader, sha256_hex};
 
 #[derive(Debug, Clone)]
@@ -70,6 +71,9 @@ struct Meta {
     /// Present once the body ended.
     #[serde(flatten)]
     end: Option<EndMeta>,
+    /// Why the backend answered an error status, in the exchange's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +96,10 @@ struct EndMeta {
 /// Bytes of a response kept on disk per entry; the rest is counted, not
 /// stored, so one long stream cannot fill the disk.
 pub const MAX_RECORDED_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Characters kept of why a backend answered an error status, whose response
+/// file has it whole. No fewer than `RouterError` keeps of a reason.
+const ERROR_CHARS: usize = 300;
 
 /// Accumulates one exchange and writes it out when the response ends. A
 /// recorder dropped before [`Recorder::finish`] records a client that left, or
@@ -182,6 +190,7 @@ impl BodyLog {
             request_sha256: sha256_hex(body),
             response: None,
             end: None,
+            error: None,
         };
         let pending = write_files(
             dir.clone(),
@@ -226,11 +235,17 @@ pub struct EntrySummary {
     pub bytes: u64,
     pub files: Vec<String>,
     pub path: Option<String>,
+    /// What the client asked for, which an alias or the default model answers
+    /// under another name; cut as the Requests list has it.
+    pub requested_model: Option<String>,
     pub model: Option<String>,
     pub upstream_model: Option<String>,
     pub backend: Option<String>,
     pub status: Option<u16>,
     pub outcome: Option<String>,
+    /// Why the backend answered an error status; absent in entries recorded
+    /// before the field existed.
+    pub error: Option<String>,
     /// The client asked for a stream; absent in entries recorded before the
     /// field existed.
     pub stream: Option<bool>,
@@ -311,6 +326,7 @@ impl BodyLog {
             bytes,
             files,
             path: text("path"),
+            requested_model: text("requested_model").map(|model| cut(&model, 200)),
             model: text("model"),
             upstream_model: text("upstream_model"),
             backend: text("backend"),
@@ -319,6 +335,7 @@ impl BodyLog {
                 .and_then(|v| v.as_u64())
                 .and_then(|v| u16::try_from(v).ok()),
             outcome: text("outcome"),
+            error: text("error"),
             stream: meta.get("stream").and_then(serde_json::Value::as_bool),
             messages: meta.get("messages").and_then(|v| v.as_u64()),
             prompt: text("prompt"),
@@ -587,6 +604,13 @@ impl Recorder {
         self.record(outcome);
     }
 
+    /// [`Recorder::finish`] for a response read whole that carried an error
+    /// status, which the outcome does not say; `error` is why.
+    pub fn refused(mut self, error: Option<&str>) {
+        self.meta.error = error.map(|error| one_line(error, ERROR_CHARS));
+        self.record(&RelayOutcome::Complete);
+    }
+
     /// [`Recorder::record`] done on this thread, for a runtime that is
     /// stopping.
     fn record_now(&mut self, outcome: &RelayOutcome) {
@@ -757,7 +781,7 @@ mod tests {
             std::fs::create_dir(&entry).unwrap();
             std::fs::write(
                 entry.join("meta.json"),
-                format!(r#"{{"model": "fast", "upstream_model": "up-fast", "request_sha256": "ab12", "backend": "mock", "path": "/v1/messages", "status": {status}, "outcome": "complete", "stream": true, "messages": 3, "prompt": "Read it", "step": "returns Read", "answers": true, "session": "s-1", "request_headers": []}}"#),
+                format!(r#"{{"requested_model": "quick", "error": "api_error: down", "model": "fast", "upstream_model": "up-fast", "request_sha256": "ab12", "backend": "mock", "path": "/v1/messages", "status": {status}, "outcome": "complete", "stream": true, "messages": 3, "prompt": "Read it", "step": "returns Read", "answers": true, "session": "s-1", "request_headers": []}}"#),
             )
             .unwrap();
             std::fs::write(entry.join("request.json"), "{}").unwrap();
@@ -779,6 +803,8 @@ mod tests {
         assert_eq!(newest.at, ts("2026-09-11T11:00:00Z"));
         assert_eq!(newest.files, ["meta.json", "request.json"]);
         assert_eq!(newest.status, Some(400));
+        assert_eq!(newest.error.as_deref(), Some("api_error: down"));
+        assert_eq!(newest.requested_model.as_deref(), Some("quick"));
         assert_eq!(newest.model.as_deref(), Some("fast"));
         assert_eq!(newest.upstream_model.as_deref(), Some("up-fast"));
         assert_eq!(newest.request_sha256.as_deref(), Some("ab12"));

@@ -850,6 +850,59 @@ async fn every_record_says_an_answer_could_not_be_translated() {
     }
 }
 
+/// The status and the outcome alone do not say why; the reason is the one the
+/// exchange gives, on one line.
+#[tokio::test]
+async fn an_error_status_is_recorded_with_its_reason() {
+    use BackendKind::{Anthropic, OpenAi};
+    for (kind, status, sent, reason) in [
+        (
+            Anthropic,
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad field"}}"#,
+            "invalid_request_error: bad field",
+        ),
+        (
+            Anthropic,
+            500,
+            r#"{"error":{"message":"1 validation error:\n  tool type"}}"#,
+            "1 validation error: tool type",
+        ),
+        (
+            OpenAi,
+            500,
+            r#"{"error":{"message":"no healthy upstream","type":"server_error"}}"#,
+            "no healthy upstream",
+        ),
+        (
+            OpenAi,
+            400,
+            r#"{"error":"Model does not support images. Please use a model that does."}"#,
+            "does not support images",
+        ),
+    ] {
+        let records = records_of(
+            kind,
+            false,
+            move |_| {
+                let mut response = answer(JSON, sent);
+                *response.status_mut() = status.try_into().unwrap();
+                response
+            },
+            read_whole,
+        )
+        .await;
+        let error = records.meta["error"].as_str().unwrap_or_default();
+        assert!(error.contains(reason), "{sent}: {error}");
+        let exchange = records.view.error.unwrap();
+        let words: Vec<_> = exchange.split_whitespace().collect();
+        assert_eq!(error, words.join(" "), "{sent}");
+        assert_eq!(records.meta["status"], status, "{sent}");
+        assert_eq!(records.meta["outcome"], "complete", "{sent}");
+        assert_eq!(records.response, sent, "the backend's own bytes");
+    }
+}
+
 #[tokio::test]
 async fn every_record_says_a_200_carried_an_error() {
     let openai_document = r#"{"error":{"message":"too busy","type":"server_error"}}"#;
