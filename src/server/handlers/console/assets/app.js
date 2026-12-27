@@ -817,6 +817,9 @@ function selecting() {
     && view.contains(selection.getRangeAt(0).commonAncestorContainer));
 }
 
+// What waits for the selection says so where the reading's age stands.
+document.addEventListener("selectionchange", () => header.meta?.classList.toggle("holding", selecting()));
+
 function clearTimers() {
   state.timers.forEach(clearInterval);
   state.timers = [];
@@ -931,7 +934,8 @@ async function refreshHeader() {
       header.pill,
       // Every tab refreshes itself; this says whether what is on screen is
       // still being fed, which nothing did.
-      h("span", null, "read ", rel(new Date(serverNow()).toISOString())),
+      h("span", { class: "read" }, "read ", rel(new Date(serverNow()).toISOString())),
+      h("span", { class: "paused" }, "paused: text selected"),
       h("span", null, status.version),
       h("span", null, "up ", since(status.started_at, "uptime")),
       h("span", null, status.listen));
