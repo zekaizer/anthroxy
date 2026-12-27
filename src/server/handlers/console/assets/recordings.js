@@ -161,7 +161,7 @@ function recordings(view, opened) {
         draw(true);
       },
     }, open ? "hide attempts" : `${group.length} attempts`);
-    return [row(newest, previous, view, group.length, toggle),
+    return [row(newest, previous, view, repeats, toggle),
       ...(open ? repeats : []).map((e) => {
         const tr = row(e, newest.session, view);
         tr.classList.add("attempt");
@@ -203,21 +203,32 @@ function recordings(view, opened) {
     window.scrollBy(0, box.top - wanted);
   };
 
-  /// `attempts` is how many a group's newest row stands for, and `toggle`
-  /// what unfolds them.
-  const row = (e, previous, view, attempts = 1, toggle = null) => {
+  /// `repeats` are the earlier attempts a group's newest row stands for, and
+  /// `toggle` what unfolds them.
+  const row = (e, previous, view, repeats = [], toggle = null) => {
     const turn = view.get(e.name);
     const remove = h("button", { type: "button", class: "small quiet danger" }, "Delete");
     remove.addEventListener("click", async (event) => {
       event.stopPropagation();
       const called = `"${entryName(e)}", ${fmt.time(e.at)}`;
-      if (!confirm(attempts > 1
-        ? `Delete the newest of ${attempts} attempts at ${called}? The earlier ${attempts - 1} stay.`
+      if (!confirm(repeats.length
+        ? `Delete the newest of ${repeats.length + 1} attempts at ${called}? The earlier ${repeats.length} stay.`
         : `Delete the recording ${called}?`)) return;
+      const focused = tr.contains(document.activeElement);
+      const names = [...rows.keys()];
+      const at = names.indexOf(e.name);
+      // What takes its place once it is gone, the nearest first.
+      const near = [...repeats.map((repeat) => repeat.name), ...names.slice(at + 1), ...names.slice(0, at).reverse()];
       remove.disabled = true;
       try {
         await api(`/api/recordings/${encodeURIComponent(e.name)}`, { method: "DELETE" });
-        await load();
+        // Taken out here as well: a read leaves in what the router no longer
+        // lists.
+        data.entries = data.entries.filter((other) => other.name !== e.name);
+        data.total -= 1;
+        draw(true);
+        if (focused) rows.get(near.find((name) => rows.has(name)))?.focus({ preventScroll: true });
+        await poll();
         if (opened === e.name) go("recordings");
       } catch (error) {
         // The row survives a failed delete, so it takes another click.
