@@ -128,7 +128,7 @@ function rerender(el, ...children) {
   walkViewState(el, (key, node, kind) => { saved.set(key, VIEW_STATE[kind].read(node)); });
   const focus = focusPlace(el);
   // What is not on the page yet moves nothing on it.
-  const place = el.isConnected ? readingPlace() : null;
+  if (el.isConnected) keepReading(el);
   // Measuring the new content lays it out, and a page shorter for a moment
   // would have its scroll cut to what is there: what a `<details>` or a chart
   // fills in follows only later.
@@ -139,14 +139,35 @@ function rerender(el, ...children) {
     if (saved.has(known)) VIEW_STATE[kind].restore(node, saved.get(known));
   });
   if (focus) restoreFocus(el, focus);
-  holdPlace(place);
-  const held = window.scrollY;
-  requestAnimationFrame(() => {
-    // The held height kept the margins inside `el` from meeting those around
-    // it. The place is held again without it, unless the reader has scrolled.
+  if (!el.isConnected) {
     el.style.minHeight = "";
-    if (window.scrollY === held) holdPlace(place);
-  });
+    return;
+  }
+  holdPlace(reading.place);
+  reading.y = window.scrollY;
+}
+
+/// The place held through this frame's redraws, what they redrew and where
+/// they left the window; null between frames.
+let reading = null;
+
+/// Has `el`, about to be redrawn, let go of its held height at the next frame,
+/// with every other one redrawn until then.
+function keepReading(el) {
+  if (!reading) {
+    reading = { drawn: new Set() };
+    requestAnimationFrame(() => {
+      const { drawn, place, y } = reading;
+      reading = null;
+      // Read first: a page that gets shorter has its scroll cut.
+      const scrolled = window.scrollY !== y;
+      for (const el of drawn) el.style.minHeight = "";
+      if (!scrolled) holdPlace(place);
+    });
+  }
+  // The first redraw's place holds for the others, unless the reader scrolled.
+  if (window.scrollY !== reading.y) reading.place = readingPlace();
+  reading.drawn.add(el);
 }
 
 const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
@@ -179,18 +200,28 @@ function restoreFocus(el, { key, index }) {
 /// on screen with where each sits, and the scroll position for when none of
 /// them survives the redraw. Those nearest the line a reader's eyes rest on
 /// come first, and one that holds others only after everything inside it: rows
-/// added at its top move what it holds. Null at the top of the page, where the
-/// reader sees new rows arrive instead.
+/// added at its top move what it holds. Null at the top of a page with nothing
+/// open, where the reader sees new rows arrive instead. What a panel that
+/// scrolls beside the page holds is measured from the panel, and only once the
+/// reader has scrolled it.
 function readingPlace() {
-  if (window.scrollY === 0) return null;
+  if (window.scrollY === 0 && !state.arg) return null;
   const line = window.innerHeight / 3;
   const marks = [];
+  const beside = document.querySelector("#view .detail");
+  const panel = beside && getComputedStyle(beside).position === "sticky" ? beside : null;
   for (const node of document.querySelectorAll(PLACES)) {
     // A hidden row measures at the top of the viewport, wherever it sits.
     const { top, bottom, height } = node.getBoundingClientRect();
     if (!height || bottom <= 0 || top >= window.innerHeight) continue;
+    const within = panel?.contains(node) ? panel : null;
+    if (within && !within.scrollTop) continue;
+    const find = placeSelector(node);
+    // A name two of them share says nothing of where either went.
+    if (document.querySelectorAll(find).length > 1) continue;
     marks.push({
-      node, top, find: placeSelector(node),
+      node, find, within,
+      top: top - edge(within),
       outer: node.querySelector(PLACES) !== null,
       away: Math.max(top - line, line - bottom, 0),
     });
@@ -207,15 +238,22 @@ function placeSelector(node) {
   return `#view [data-${name}="${CSS.escape(node.dataset[name])}"]`;
 }
 
+/// What a mark's place is measured from: the panel it is in, or the window.
+function edge(within) {
+  return within ? within.getBoundingClientRect().top : 0;
+}
+
 function holdPlace(place) {
   if (!place) return;
-  for (const { node, top, find } of place.marks) {
+  const held = new Set();
+  for (const { node, top, find, within } of place.marks) {
+    if (held.has(within)) continue;
     const now = node.isConnected ? node : document.querySelector(find);
     if (!now || !now.getBoundingClientRect().height) continue;
-    window.scrollBy(0, now.getBoundingClientRect().top - top);
-    return;
+    (within || window).scrollBy(0, now.getBoundingClientRect().top - edge(within) - top);
+    held.add(within);
   }
-  window.scrollTo(0, place.y);
+  if (!held.has(null)) window.scrollTo(0, place.y);
 }
 
 /// What `rerender` carries over, by kind: the elements it is read from, and
@@ -1825,8 +1863,9 @@ function reveal(target) {
   window.scrollTo({ top: window.scrollY + top - header - gap });
 }
 
-/// `key` is for a line that a refresh can add others above.
-function fact(label, value, key) {
+function fact(label, value) {
+  // Keyed for `rerender`: a refresh can add lines above one being read.
+  const key = typeof label === "string" ? `fact:${label}` : null;
   return [h("dt", { "data-key": key }, label), h("dd", null, value)];
 }
 

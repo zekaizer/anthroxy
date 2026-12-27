@@ -759,29 +759,28 @@ function summaryFacts(exchange, redraw) {
     && !("response" in exchange.parsed);
   const response = foldable && !heavy ? parsedOnce(exchange, "response", () => foldResponse(file, exchange.dialect)) : null;
   const usage = response && !(response instanceof Error) && response.usage ? usageText(response.usage) : null;
-  const line = (label, value) => fact(label, value, `fact:${label}`);
   return h("dl", { class: "facts", "data-key": "facts" },
-    line("Request", `${m.method} ${m.path}${m.stream ? " (stream)" : ""}, ${fmt.time(m.received_at)}`),
+    fact("Request", `${m.method} ${m.path}${m.stream ? " (stream)" : ""}, ${fmt.time(m.received_at)}`),
     // The line the list draws this recording by, so what a reader clicked is
     // the first thing the panel says.
-    m.step ? line("Sends", h("span", { class: "mono" }, m.step)) : null,
-    line("Prompt", m.prompt
+    m.step ? fact("Sends", h("span", { class: "mono" }, m.step)) : null,
+    fact("Prompt", m.prompt
       ? h("div", { class: "clamp" }, m.prompt)
       : h("span", { class: "muted" }, m.step ? "none: the model was woken with nothing typed" : "none")),
-    m.session ? line("Session", sessionFact(m.session)) : null,
-    line("Route", [h("span", { class: "mono" }, route.join(" ")), ` on ${m.backend}`]),
-    line("Result", [statusBadge(m.status), " ", recordedOutcome(m), m.outcome && m.outcome !== "complete" ? ` ${m.outcome}` : "",
+    m.session ? fact("Session", sessionFact(m.session)) : null,
+    fact("Route", [h("span", { class: "mono" }, route.join(" ")), ` on ${m.backend}`]),
+    fact("Result", [statusBadge(m.status), " ", recordedOutcome(m), m.outcome && m.outcome !== "complete" ? ` ${m.outcome}` : "",
       m.attempts > 1 ? `, ${m.attempts} attempts` : "",
       m.latency_ms !== undefined ? `, headers ${fmt.ms(m.latency_ms)}` : "",
       m.duration_ms !== undefined ? `, total ${fmt.ms(m.duration_ms)}` : ""]),
-    line("Size", `request ${fmt.bytes(exchange.files.request ? exchange.files.request.bytes : null)}, response ${fmt.bytes(m.response_bytes)}`),
-    usage ? line("Tokens", usage) : null,
+    fact("Size", `request ${fmt.bytes(exchange.files.request ? exchange.files.request.bytes : null)}, response ${fmt.bytes(m.response_bytes)}`),
+    usage ? fact("Tokens", usage) : null,
     usage ? cacheFact(response.usage) : null,
     // Its lines stand before their counts do, so that these move nothing.
     usage || heavy || m.outcome ? null : [
-      line("Tokens", h("span", { class: "muted" }, "not reported yet")),
-      line("Prompt cache", h("span", { class: "muted" }, "not reported yet"))],
-    heavy ? line("Tokens", countTokens(exchange, redraw)) : null);
+      fact("Tokens", h("span", { class: "muted" }, "not reported yet")),
+      fact("Prompt cache", h("span", { class: "muted" }, "not reported yet"))],
+    heavy ? fact("Tokens", countTokens(exchange, redraw)) : null);
 }
 
 /// Folding a recorded stream costs a JSON.parse per event. Past
