@@ -2,7 +2,6 @@
 //! the log and, when a body log is on, recording it.
 
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -11,6 +10,7 @@ use futures_util::Stream;
 use tokio::sync::watch;
 use tracing::Span;
 
+use crate::activity::BodyFailure;
 use crate::observability::Recorder;
 use crate::upstream::BodyError;
 
@@ -59,15 +59,15 @@ pub struct Relay<S> {
     chunks: usize,
     /// How the body ended, once it did.
     outcome: Option<RelayOutcome>,
-    failure: Arc<OnceLock<String>>,
+    failure: BodyFailure,
 }
 
 impl<S> Relay<S> {
     /// `started` is when the request arrived, for time-to-first-byte; `cut`
     /// tells a stop's cut from a client that left. `failure` is the exchange's
     /// ([`Exchange::failure`](crate::activity::Exchange::failure)): a body the
-    /// backend broke off is put there, and what is there on drop is what the
-    /// recording ends with.
+    /// backend broke off is reported there, and what is there on drop is what
+    /// the recording ends with.
     pub fn new(
         inner: S,
         backend: &str,
@@ -75,7 +75,7 @@ impl<S> Relay<S> {
         started: Instant,
         recorder: Option<Recorder>,
         cut: watch::Receiver<bool>,
-        failure: Arc<OnceLock<String>>,
+        failure: BodyFailure,
     ) -> Self {
         Self {
             inner,
@@ -171,7 +171,7 @@ where
                     }
                     BodyError::TimedOut(_) | BodyError::TooLarge { .. } => error.to_string(),
                 };
-                let _ = this.failure.set(text.clone());
+                this.failure.report(text.clone());
                 this.end(RelayOutcome::UpstreamError(text));
                 Poll::Ready(Some(Err(std::io::Error::other(error))))
             }
@@ -187,9 +187,11 @@ impl<S> Drop for Relay<S> {
     fn drop(&mut self) {
         self.end(RelayOutcome::dropped(&self.cut));
         if let (Some(recorder), Some(ended)) = (self.recorder.take(), self.outcome.take()) {
-            let outcome = match self.failure.get() {
-                Some(failure) => RelayOutcome::UpstreamError(failure.clone()),
-                None => ended,
+            let outcome = match (self.failure.get(), ended) {
+                (Some(failure), _) => RelayOutcome::UpstreamError(failure),
+                // Reported on its way here and cleared: the answer was whole.
+                (None, RelayOutcome::UpstreamError(_)) => RelayOutcome::Complete,
+                (None, ended) => ended,
             };
             recorder.finish(&outcome);
         }

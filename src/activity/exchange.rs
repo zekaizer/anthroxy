@@ -1,7 +1,7 @@
 //! Tracking one request from arrival to the end of its response body.
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,34 @@ pub struct Exchange {
     finished: bool,
     on_finish: Option<OnFinish>,
     cut: watch::Receiver<bool>,
-    failure: Arc<OnceLock<String>>,
+    failure: BodyFailure,
+}
+
+/// Why a streamed body failed, shared by what relays the backend's bytes and
+/// [`Tracked`], which reads what the client gets. The exchange and the recording
+/// both end with it, so that they agree.
+#[derive(Clone, Default)]
+pub struct BodyFailure(Arc<Mutex<Option<String>>>);
+
+impl BodyFailure {
+    /// Reports a failure, and returns the one that was reported first.
+    pub fn report(&self, failure: String) -> String {
+        self.lock().get_or_insert(failure).clone()
+    }
+
+    pub fn get(&self) -> Option<String> {
+        self.lock().clone()
+    }
+
+    /// The client got a whole answer, whatever became of the connection to the
+    /// backend after it.
+    fn clear(&self) {
+        *self.lock() = None;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 impl Exchange {
@@ -49,7 +76,7 @@ impl Exchange {
             finished: false,
             on_finish: None,
             cut,
-            failure: Arc::default(),
+            failure: BodyFailure::default(),
         }
     }
 
@@ -59,10 +86,7 @@ impl Exchange {
         self.cut.clone()
     }
 
-    /// Why the streamed body failed, set once by whichever sees it first: what
-    /// relays the backend's bytes, or [`Tracked`] in what the client gets. Both
-    /// the exchange and the recording end with it, so that they agree.
-    pub fn failure(&self) -> Arc<OnceLock<String>> {
+    pub fn failure(&self) -> BodyFailure {
         self.failure.clone()
     }
 
@@ -329,7 +353,7 @@ impl<S> Tracked<S> {
         scanner.feed(chunk);
         if let Some(exchange) = &self.exchange {
             if let Some(error) = scanner.error() {
-                exchange.failure.get_or_init(|| error.to_owned());
+                exchange.failure.report(error.to_owned());
             }
             let elapsed = exchange.elapsed_ms();
             exchange.update(|v| {
@@ -361,7 +385,10 @@ impl<S> Tracked<S> {
             }
             _ => scan.error,
         }
-        .map(|failure| exchange.failure.get_or_init(|| failure).clone());
+        .map(|failure| exchange.failure.report(failure));
+        if outcome.is_some() && failure.is_none() {
+            exchange.failure.clear();
+        }
         exchange.update(|v| {
             v.usage = scan.usage.or(v.usage);
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));

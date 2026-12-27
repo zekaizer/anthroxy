@@ -1,7 +1,6 @@
 //! The `kind = "openai"` side of the proxy (ADR-0010): what goes upstream
 //! and how the answer comes back as a Messages response.
 
-use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use axum::body::Body;
@@ -10,7 +9,7 @@ use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
 use tracing::Span;
 
-use crate::activity::Exchange;
+use crate::activity::{BodyFailure, Exchange};
 use crate::body_field::BodyField;
 use crate::observability::Recorder;
 use crate::openai::ResponseError;
@@ -66,7 +65,7 @@ pub async fn body(
     mut recorder: Option<Recorder>,
     exchange: &mut Option<Exchange>,
     cut: tokio::sync::watch::Receiver<bool>,
-    failure: Arc<OnceLock<String>>,
+    failure: BodyFailure,
     images_refused: &str,
 ) -> Result<(HeaderMap, Body), RouterError> {
     let mut headers = HeaderMap::new();

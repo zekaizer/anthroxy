@@ -993,6 +993,39 @@ async fn every_record_names_the_backend_that_broke_off_a_stream() {
     }
 }
 
+/// The client got the whole answer: a connection lost after `[DONE]` took
+/// nothing from it.
+#[tokio::test]
+async fn every_record_calls_an_answer_whole_when_only_its_connection_broke_off() {
+    let whole = format!(
+        "{}{}data: [DONE]\n\n",
+        chunk(json!({"role": "assistant", "content": "hi"}), None),
+        chunk(json!({}), Some("stop")),
+    );
+    let records = records_of(
+        BackendKind::OpenAi,
+        true,
+        move |_| {
+            let whole = whole.clone();
+            let chunks = futures_util::stream::once(async { Ok(whole) }).chain(
+                futures_util::stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    Err(std::io::Error::other("connection reset"))
+                }),
+            );
+            Response::builder()
+                .header("content-type", SSE)
+                .body(Body::from_stream(chunks))
+                .unwrap()
+        },
+        read_whole,
+    )
+    .await;
+    assert_eq!(records.view.outcome, Some(Outcome::Complete));
+    assert_eq!(records.view.error, None);
+    assert_eq!(records.meta["outcome"], "complete");
+}
+
 #[tokio::test]
 async fn an_error_event_is_the_reason_even_when_the_stream_then_breaks_off() {
     let event = "data: {\"error\":{\"message\":\"too busy\",\"type\":\"server_error\"}}\n\n";

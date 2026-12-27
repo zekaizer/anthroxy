@@ -4,7 +4,7 @@
 pub(crate) const SESSION_ID: &str = "x-claude-code-session-id";
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Extension;
@@ -17,7 +17,7 @@ use http::header::{CONTENT_TYPE, USER_AGENT};
 use http_body_util::LengthLimitError;
 
 use crate::activity::hints::{self, UpstreamFailure};
-use crate::activity::{ERROR_BODY_BYTES, Exchange, Source};
+use crate::activity::{BodyFailure, ERROR_BODY_BYTES, Exchange, Source};
 use crate::anthropic;
 use crate::config::BackendKind;
 use crate::config::view::REDACTED;
@@ -131,7 +131,7 @@ async fn handle(
     request: Request,
     exchange: &mut Option<Exchange>,
     cut: tokio::sync::watch::Receiver<bool>,
-    failure: Arc<OnceLock<String>>,
+    failure: BodyFailure,
     body_timeout: std::time::Duration,
 ) -> Result<Response, RouterError> {
     let started = Instant::now();

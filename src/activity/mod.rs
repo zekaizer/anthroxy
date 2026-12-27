@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::anthropic::{RequestParams, TokenUsage};
 use crate::config::BackendKind;
 
-pub use exchange::{Exchange, Tracked};
+pub use exchange::{BodyFailure, Exchange, Tracked};
 pub use hints::Hint;
 pub use names::NameCount;
 
