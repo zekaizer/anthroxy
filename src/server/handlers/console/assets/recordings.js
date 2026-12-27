@@ -1564,15 +1564,18 @@ function diffView(now, against, ctx) {
     newer.length ? [h("h3", null, `Messages after the repeated ones (${newer.length})`),
       newer.map((m, i) => messageItem(m, ctx, i === 0 && m.bytes <= OPEN_BYTES))] : null,
     dropped ? [h("h3", null, "The earlier request's messages from there"),
-      before.messages.slice(diff.messages).map((m) => messageItem(m, { ...NO_CONTEXT, needle: ctx.needle }, false))] : null,
+      before.messages.slice(diff.messages).map((m) => messageItem(m, { ...NO_CONTEXT, needle: ctx.needle, earlier: true }, false))] : null,
   ];
 }
 
 // ---------------------------------------------------------------- messages
 
-/// `action` is a control at the end of the message's line.
+/// `action` is a control at the end of the message's line. `data-message` is
+/// for the messages of the open request alone: one of an earlier request has
+/// the same index.
 function messageItem(m, ctx, open, action) {
-  return lazyDetails({ class: `item message role-${m.role}`, "data-message": m.index },
+  const place = ctx.earlier ? { "data-key": `earlier:${m.index}` } : { "data-message": m.index };
+  return lazyDetails({ class: `item message role-${m.role}`, ...place },
     [roleBadge(m.role), h("span", { class: "mono muted" }, `#${m.index}`),
       h("span", { class: "kinds" }, blockKinds(m.blocks, ctx)),
       h("span", { class: "preview" }, marked(messagePreview(m.blocks), ctx.needle)),
