@@ -692,7 +692,9 @@ function rawView(exchange, file) {
   return [
     h("p", { class: "note" }, h("code", null, file.name), `, ${fmt.bytes(file.bytes)}, exactly as recorded.`),
     cut ? banner(`Showing the first ${fmt.int(SHOWN_CHARS)} of ${fmt.int(file.text.length)} characters.`, "info") : null,
-    capPre(file.name.endsWith(".json") && !cut ? prettyJson(shown) : shown, ""),
+    // Not indented: a parse and a re-print writes 1.0 as 1 and rounds a large
+    // integer.
+    capPre(shown, ""),
   ];
 }
 
