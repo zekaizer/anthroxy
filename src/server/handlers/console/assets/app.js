@@ -2197,6 +2197,9 @@ function cellsOf(row, first, errorRate) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PLOT_HEIGHT = 140;
+/// Room above the bars and lines of a chart, and below them for the times.
+const PLOT_ABOVE = 8;
+const PLOT_BELOW = 22;
 const BUCKET_WORDS = { "1h": "hour", "6h": "6 hours", "1d": "day (UTC)" };
 
 /// Charts draw at their card's width, and again when it changes.
@@ -2327,6 +2330,8 @@ function chart(spec) {
       h("span", null, h("span", { class: `legend-key ${spec.kind === "lines" ? "line" : ""} bg-${series.cls}` }), series.label)))
     : h("span", { class: "legend" }, spec.subtitle || "");
   const plot = h("div", { class: "plot" });
+  // It is drawn once it has a width; until then the page keeps its length.
+  plot.style.minHeight = `${PLOT_ABOVE + PLOT_HEIGHT + PLOT_BELOW}px`;
   const tip = h("div", { class: "chart-tip", hidden: true, role: "status" });
   const figure = h("figure", { class: "chart" }, h("figcaption", null, h("span", null, spec.title), legend), plot, tip);
   let width = 0;
@@ -2351,10 +2356,9 @@ function drawChart(plot, tip, spec, width) {
   const font = `11px ${getComputedStyle(plot).fontFamily}`;
   const left = Math.ceil(Math.max(...ticks.map((v) => textWidth(spec.axis(v), font)))) + 10;
   const right = 10;
-  const above = 8;
-  const below = 22;
   const plotWidth = Math.max(10, width - left - right);
-  const height = above + PLOT_HEIGHT + below;
+  const above = PLOT_ABOVE;
+  const height = above + PLOT_HEIGHT + PLOT_BELOW;
   const band = plotWidth / n;
   const y = (v) => above + PLOT_HEIGHT - (v / top) * PLOT_HEIGHT;
   const cx = (i) => left + band * i + band / 2;
