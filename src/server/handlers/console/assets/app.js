@@ -391,11 +391,12 @@ function sessionNumber(id) {
 /// The first cell of a row carries the session as a coloured rail down its
 /// left edge. `previous` is the session of the row above, so a run of rows in
 /// one session draws as one unbroken bar, notched where the run starts. Hue is
-/// a class, not an inline style: the page CSP forbids the latter.
-function railCell(session, previous) {
-  if (!session) return { class: "nowrap rail" };
+/// a class, not an inline style: the page CSP forbids the latter. `also` is
+/// what else the cell is.
+function railCell(session, previous, also = "nowrap") {
+  if (!session) return { class: `${also} rail` };
   const start = session === previous ? "" : " rail-start";
-  return { class: `nowrap rail hue-${sessionHue(session)}${start}`, "data-session": session };
+  return { class: `${also} rail hue-${sessionHue(session)}${start}`, "data-session": session };
 }
 
 /// Whether a list's filter lets a record through. `needle` is trimmed and in
@@ -1312,6 +1313,10 @@ function requests(view, selected) {
     const matches = matcher();
     const filtered = Boolean(filter.value.trim()) || errorsOnly.checked;
     const rows = [];
+    // Beside an open detail the list has two thirds of the width, and the
+    // detail has both numbers.
+    const wide = !selected;
+    const columns = ["Time", "Result", "Model", wide && ["First byte", "num"], ["Duration", "num"], ["Prompt / output", "num"], wide && ["Cache read", "num"]].filter(Boolean);
     let day = null;
     const matching = data.recent.filter(matches);
     let above = null;
@@ -1324,34 +1329,33 @@ function requests(view, selected) {
         day = at;
         // `above` is left alone: a day bar between two rows of one session is
         // not a break in the session.
-        rows.push(h("tr", { class: "daybar" }, h("td", { colspan: 9 }, dayLabel(head.received_at))));
+        rows.push(h("tr", { class: "daybar" }, h("td", { colspan: columns.length }, dayLabel(head.received_at))));
       }
       const barred = hasTurn(head);
       if (barred) {
-        rows.push(turnBar(run, above && above.session, narrowTo));
+        rows.push(turnBar(run, above && above.session, columns.length, narrowTo));
         above = head;
       }
       for (const v of run) {
         const effort = v.effort && (!barred || v.effort !== head.effort) ? h("span", { class: "muted" }, ` · ${v.effort}`) : null;
         rows.push(openRow({ class: `clickable ${v.id === selected ? "selected" : ""}`, "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
-          h("td", railCell(v.session, above && above.session),
+          h("td", railCell(v.session, above && above.session, "flex"),
             fmt.clock(v.received_at),
             barred
               ? turnStep(v)
               : h("div", { class: "sub" }, rel(v.received_at), v.session ? [" · ", sessionMark(v.session, narrowTo)] : null)),
-          h("td", { class: "mono model" }, modelCell(v, effort), pathNote(v),
+          h("td", { class: "flex result" }, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null, " ", outcomeBadge(v),
+            v.hint_count ? [" ", badge(`${v.hint_count} hint`, "warn")] : null,
+            // The detail has the error with its type.
+            v.error ? h("div", { class: "sub clamp", title: v.error }, v.error.replace(/^\w+_error: /, "")) : null),
+          h("td", { class: "mono model flex" }, modelCell(v, effort), backendLine(v), pathNote(v),
             v.source === "console" ? h("div", null, kindBadge("console")) : null),
-          h("td", { class: "wrap-anywhere" }, v.backend || "–", h("div", { class: "sub mono" }, v.upstream_model || "")),
-          h("td", null, exchangeStatus(v), v.attempts > 1 ? [" ", attemptsCell(v.attempts)] : null),
-          h("td", { class: "num" }, fmt.ms(v.ttfb_ms)),
+          wide ? h("td", { class: "num" }, fmt.ms(v.ttfb_ms)) : null,
           h("td", { class: "num" }, fmt.ms(v.duration_ms)),
-          h("td", { class: "num" }, v.usage ? `${fmt.int(v.usage.input)} / ${fmt.int(v.usage.output)}` : "–",
+          h("td", { class: "num" }, v.usage ? `${fmt.int(promptTokens(v.usage))} / ${fmt.int(v.usage.output)}` : "–",
             v.output_tokens_per_second ? h("div", { class: "sub" }, fmt.rate(v.output_tokens_per_second)) : null),
-          h("td", { class: "num" }, v.usage && cacheKnown(v.usage) ? fmt.int(v.usage.cache_read) : "–",
-            cacheShare(v.usage) ? h("div", { class: "sub" }, cacheShare(v.usage)) : null),
-          h("td", null, outcomeBadge(v),
-            v.error ? h("div", { class: "sub one-line", title: v.error }, v.error) : null,
-            v.hint_count ? h("div", null, badge(`${v.hint_count} hint`, "warn")) : null)));
+          wide ? h("td", { class: "num" }, v.usage && cacheKnown(v.usage) ? fmt.int(v.usage.cache_read) : "–",
+            cacheShare(v.usage) ? h("div", { class: "sub" }, cacheShare(v.usage)) : null) : null));
         above = v;
       }
     }
@@ -1361,9 +1365,7 @@ function requests(view, selected) {
     more.addEventListener("click", () => { shown += LIST_PAGE; draw(); });
     rerender(recent,
       filtered && data.recent.length ? h("p", { class: "note" }, `${fmt.int(matching.length)} of ${fmt.int(data.recent.length)} finished request(s) match.`) : null,
-      table(
-        ["Time", "Model", "Backend / upstream", "Status", ["First byte", "num"], ["Duration", "num"], ["Tokens in / out, speed", "num"], ["Cache read", "num"], "Outcome"],
-        rows,
+      table(columns, rows,
         { empty: filtered ? "No finished request matches." : "No finished request since the router started." }),
       hidden ? h("p", { class: "note" }, more) : null);
   };
@@ -1450,6 +1452,11 @@ function dayLabel(at) {
   return date;
 }
 
+/// The whole prompt: what the backend read anew, from its cache, and into it.
+function promptTokens(usage) {
+  return usage.input + usage.cache_read + usage.cache_creation;
+}
+
 /// How much of the prompt the backend read from its cache, which is the
 /// number the raw count is usually being compared against. A backend that
 /// said nothing about caching gets no number: it is not a backend that
@@ -1457,7 +1464,7 @@ function dayLabel(at) {
 function cacheShare(usage) {
   if (!usage) return null;
   if (!cacheKnown(usage)) return h("span", { class: "faint", title: "The backend reported no cache counters" }, "not reported");
-  const prompt = usage.input + usage.cache_read + usage.cache_creation;
+  const prompt = promptTokens(usage);
   return prompt ? fmt.pct(usage.cache_read / prompt) : null;
 }
 
@@ -1465,6 +1472,13 @@ function cacheShare(usage) {
 /// uses: a line written before the flag existed answers with its counts.
 function cacheKnown(usage) {
   return Boolean(usage.cache_reported || usage.cache_read > 0 || usage.cache_creation > 0);
+}
+
+/// Where the request went, under the name it was asked for by.
+function backendLine(v) {
+  if (!v.backend) return null;
+  const line = `${v.backend} · ${v.upstream_model}`;
+  return h("div", { class: "sub", title: line }, line);
 }
 
 /// Everything but a Messages request says what it was.
@@ -1513,7 +1527,7 @@ function turnRuns(list) {
 /// The row above a run: its session, the prompt of its turn, the effort its
 /// newest request asked for and how many requests the run holds. A turn a
 /// notice opened has no prompt, and the notice stands in for it.
-function turnBar(run, previous, narrowTo) {
+function turnBar(run, previous, columns, narrowTo) {
   const head = run[0];
   const opener = run[run.length - 1];
   const label = head.prompt
@@ -1526,7 +1540,7 @@ function turnBar(run, previous, narrowTo) {
   ].filter(Boolean);
   // Keyed by the request that opened the turn, which the run keeps as it grows.
   return h("tr", { class: "turnbar", "data-key": `turn:${opener.id}` },
-    h("td", { ...railCell(head.session, previous), colspan: 9 },
+    h("td", { ...railCell(head.session, previous), colspan: columns },
       h("div", { class: "turn-line" },
         head.session ? sessionMark(head.session, narrowTo) : null,
         label,
@@ -1538,7 +1552,7 @@ function turnBar(run, previous, narrowTo) {
 /// shows, its prompt or the notice that woke the model.
 function turnStep(v) {
   if (!v.answers || !v.step) return h("div", { class: "sub" }, "opens the turn");
-  return h("div", { class: "sub one-line mono step", title: v.step }, v.step);
+  return h("div", { class: "sub mono clamp", title: v.step }, v.step);
 }
 
 async function showRequest(target, id, scroll) {
@@ -1608,7 +1622,7 @@ function unset(text = "not set") {
 /// Prompt and output, then where the prompt came from: the prompt is what a
 /// context window holds, which the uncached input alone does not say.
 function tokenFacts(usage) {
-  const prompt = usage.input + usage.cache_read + usage.cache_creation;
+  const prompt = promptTokens(usage);
   return [`prompt ${fmt.int(prompt)}, output ${fmt.int(usage.output)}`,
     h("div", { class: "sub" }, cacheKnown(usage)
       ? `${fmt.int(usage.input)} new · ${fmt.int(usage.cache_read)} read from cache${prompt ? ` (${fmt.pct(usage.cache_read / prompt)})` : ""} · ${fmt.int(usage.cache_creation)} written`

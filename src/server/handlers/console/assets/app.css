@@ -347,13 +347,18 @@ tr.attempt td:first-child { box-shadow: inset 2px 0 var(--line); padding-left: v
 td .sub { color: var(--faint); font-size: var(--text-xs); }
 /* A reason beside its badge: one line, however long the backend made it. */
 td .sub.one-line { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Under a row's time: a tool and a file name fit, and the table still fits a
-   1280px window. */
-td .sub.one-line.step { max-width: 12rem; }
 /* A model id is full of hyphens, so a narrow column would break it into a
    column of syllables; the table scrolls instead. */
 td.model { min-width: 11rem; }
 td.model .sub { white-space: nowrap; }
+/* The columns of the Requests tables that share what the numbers leave, and
+   clip what does not fit: a width of their own content would push the numbers,
+   and beside an open detail the result, off the screen. The least of the first
+   two together is what a 430px window shows. */
+td.flex { width: 24%; min-width: 10rem; max-width: 0; }
+td.flex.result { width: 32%; min-width: 13rem; }
+td.flex.model { width: 22%; min-width: 11rem; }
+td.flex.model .sub { overflow: hidden; text-overflow: ellipsis; }
 .nowrap { white-space: nowrap; }
 /* break-word, not anywhere: a long value widens its table, which scrolls,
    instead of squeezing the column to one character. */
