@@ -43,7 +43,7 @@ fn a_long_path_is_kept_cut() {
     assert_eq!(activity.in_flight()[0].path.chars().count(), 201);
 }
 
-const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9,\"cache_read_input_tokens\":90,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9,\"cache_read_input_tokens\":90,\"output_tokens\":1}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\"}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 #[tokio::test]
 async fn a_streamed_exchange_moves_from_in_flight_to_recent_with_its_usage() {
@@ -107,6 +107,58 @@ async fn a_streamed_exchange_moves_from_in_flight_to_recent_with_its_usage() {
     assert!(
         activity.names().is_empty(),
         "an alias is a configured name, not a tally entry"
+    );
+}
+
+/// Tracks a 200 body of `content_type` whose parts arrive 40 ms apart.
+async fn timed(content_type: &str, parts: &[&str]) -> Arc<ExchangeView> {
+    let activity = Activity::new();
+    let exchange = begin(&activity, "rtr_t");
+    routed(&exchange, Match::Exact);
+    exchange.responded(200, 1, false, Duration::ZERO);
+    let parts: Vec<Bytes> = parts
+        .iter()
+        .map(|part| Bytes::from(part.to_string()))
+        .collect();
+    let body = futures_util::stream::iter(parts).then(|part| async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        Ok(part)
+    });
+    exchange
+        .track(Box::pin(body), Some(content_type))
+        .for_each(|_| async {})
+        .await;
+    activity.recent()[0].clone()
+}
+
+#[tokio::test]
+async fn an_event_stream_is_timed_to_its_first_content() {
+    let start = "data: {\"type\":\"message_start\",\"message\":{}}\n\n";
+    let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
+    let comment = ": keep-alive\n\n";
+    let quiet = [start, ping, comment];
+    let stop = "data: {\"type\":\"message_stop\"}\n\n";
+    for content in [
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n",
+    ] {
+        let parts = [&quiet[..], &[content, content, stop]].concat();
+        let view = timed("text/event-stream", &parts).await;
+        let (ttfb, duration) = (view.ttfb_ms.unwrap(), view.duration_ms.unwrap());
+        assert!(ttfb >= 160, "the fourth part is the first content: {ttfb}");
+        assert!(
+            duration >= ttfb + 80,
+            "a later content leaves it: {ttfb} {duration}"
+        );
+    }
+    let view = timed("text/event-stream", &quiet).await;
+    assert_eq!(view.ttfb_ms, None, "nothing was generated");
+
+    let view = timed("application/json", &["{\"type\":", "\"message\"}"]).await;
+    let (ttfb, duration) = (view.ttfb_ms.unwrap(), view.duration_ms.unwrap());
+    assert!(
+        duration >= ttfb + 40,
+        "a document's first byte: {ttfb} {duration}"
     );
 }
 

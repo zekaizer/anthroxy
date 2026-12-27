@@ -89,7 +89,9 @@ pub struct ExchangeView {
     pub credential_refreshed: bool,
     /// From arrival to the backend's response headers.
     pub latency_ms: Option<u64>,
-    /// From arrival to the first body byte handed to the client.
+    /// From arrival to the first content the client was handed: the first
+    /// content block of an event stream, `None` when it had none, or the first
+    /// byte of any other body.
     pub ttfb_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub bytes: u64,

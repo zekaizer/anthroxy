@@ -1,5 +1,5 @@
-//! Token usage and failures in a Messages response as the client receives
-//! it, event stream or document. Observes bytes; never changes them.
+//! Token usage, failures and the first content in a Messages response as the
+//! client receives it, event stream or document. Observes bytes; never changes them.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -61,6 +61,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct UsageScanner {
     body: Body,
+    answering: bool,
     usage: Option<TokenUsage>,
     error: Option<String>,
     stop_reason: Option<String>,
@@ -101,6 +102,7 @@ impl UsageScanner {
             } else {
                 Body::Document(Some(Vec::new()))
             },
+            answering: false,
             usage: None,
             error: None,
             stop_reason: None,
@@ -112,6 +114,13 @@ impl UsageScanner {
         }
     }
 
+    /// Whether the answer itself has begun: the first content block of an event
+    /// stream, the first chunk of a document. A `message_start`, a ping or a
+    /// comment can go out before the model has generated anything.
+    pub fn answering(&self) -> bool {
+        self.answering
+    }
+
     pub fn feed(&mut self, chunk: &[u8]) {
         match &mut self.body {
             Body::Events(parser) => match parser.feed(chunk) {
@@ -119,6 +128,7 @@ impl UsageScanner {
                 Err(_) => self.body = Body::Unreadable,
             },
             Body::Document(kept) => {
+                self.answering = true;
                 if let Some(bytes) = kept {
                     if bytes.len() + chunk.len() > MAX_DOCUMENT_BYTES {
                         *kept = None;
@@ -163,8 +173,8 @@ impl UsageScanner {
         }
     }
 
-    /// Only frames that can carry usage, a stop reason, an error or an end
-    /// of the message are parsed.
+    /// Only frames that can carry usage, a stop reason, an error, the first
+    /// content or an end of the message are parsed.
     fn frames(&mut self, frames: Vec<Frame>) {
         for frame in frames {
             if self.message == Message::Awaited {
@@ -179,6 +189,7 @@ impl UsageScanner {
             ]
             .iter()
             .any(|key| frame.data.contains(key))
+                && (self.answering || !frame.data.contains("\"content_block_"))
             {
                 continue;
             }
@@ -195,6 +206,7 @@ impl UsageScanner {
                     self.overlay(event.get("usage"), true);
                     self.stopped(event.pointer("/delta/stop_reason"));
                 }
+                Some("content_block_start" | "content_block_delta") => self.answering = true,
                 Some("error") => self.error = error_text(&event),
                 _ => {}
             }

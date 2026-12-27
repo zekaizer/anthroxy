@@ -115,7 +115,7 @@ pub struct Row {
     /// hit rate. A backend can cache well and report nothing: vLLM ships
     /// with prefix caching on and `--enable-prompt-tokens-details` off.
     pub cache_silent: u64,
-    /// Output tokens over the time between first byte and end, streamed
+    /// Output tokens over the time between first content and end, streamed
     /// complete exchanges only.
     pub output_tokens_per_second: Option<f64>,
 }
@@ -131,7 +131,7 @@ pub struct Fallback {
 }
 
 /// Output tokens and the milliseconds spent producing them after the first
-/// byte, for an exchange that streamed to completion.
+/// content, for an exchange that streamed to completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Generation {
     pub tokens: u64,
@@ -146,7 +146,7 @@ impl Generation {
 
 /// The sample output speed is measured from. `None` for an exchange that did
 /// not stream to completion, produced no output, or has no time between its
-/// first byte and its end: its timing says nothing about generation.
+/// first content and its end: its timing says nothing about generation.
 pub fn generation(
     stream: bool,
     complete: bool,

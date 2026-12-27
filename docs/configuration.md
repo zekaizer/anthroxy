@@ -388,7 +388,8 @@ listen = "127.0.0.1:8788"        # the default; a LAN address lets other machine
   `stats.dir`: request id, time, requested and routed model and how the name
   matched (`exact`, `alias` or `default`), backend, upstream model, stream flag,
   status, attempts and whether one of them re-sent the request with a
-  re-acquired credential, latency, time to first byte, duration, bytes, outcome
+  re-acquired credential, latency, time to first byte
+  ([as the console defines it](console.md)), duration, bytes, outcome
   (`complete`, `error`, `client_disconnected`, or `asked_to_resend` for a
   request refused for its [message thread](claude-code.md#message-threads),
   which no figure counts) and token usage (input, output, cache read, cache

@@ -244,6 +244,7 @@ impl Exchange {
     ) -> Option<String> {
         let mut scanner = UsageScanner::for_content_type(content_type);
         scanner.feed(body);
+        let answering = scanner.answering();
         let scan = scanner.finish();
         let failure = scan
             .error
@@ -251,7 +252,7 @@ impl Exchange {
         let ttfb = self.elapsed_ms();
         self.update(|v| {
             v.status = Some(status);
-            v.ttfb_ms = Some(ttfb);
+            v.ttfb_ms = answering.then_some(ttfb);
             v.bytes = body.len() as u64;
             v.usage = scan.usage;
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));
@@ -321,18 +322,21 @@ pub struct Tracked<S> {
 
 impl<S> Tracked<S> {
     fn chunk(&mut self, chunk: &Bytes) {
+        let Some(scanner) = &mut self.scanner else {
+            return;
+        };
+        scanner.feed(chunk);
         if let Some(exchange) = &self.exchange {
-            let elapsed = exchange.elapsed_ms();
-            exchange.update(|v| {
-                v.ttfb_ms.get_or_insert(elapsed);
-                v.bytes += chunk.len() as u64;
-            });
-        }
-        if let Some(scanner) = &mut self.scanner {
-            scanner.feed(chunk);
-            if let (Some(error), Some(exchange)) = (scanner.error(), &self.exchange) {
+            if let Some(error) = scanner.error() {
                 exchange.failure.get_or_init(|| error.to_owned());
             }
+            let elapsed = exchange.elapsed_ms();
+            exchange.update(|v| {
+                if scanner.answering() {
+                    v.ttfb_ms.get_or_insert(elapsed);
+                }
+                v.bytes += chunk.len() as u64;
+            });
         }
     }
 

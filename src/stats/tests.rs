@@ -43,13 +43,13 @@ fn record(at: &str, model: Option<&str>) -> StatsRecord {
 fn a_line_round_trips_and_tolerates_fields_it_does_not_know() {
     let original = record("2026-09-11T10:00:00Z", Some("fast"));
     let line = serde_json::to_string(&original).unwrap();
-    assert!(line.starts_with("{\"v\":1,"), "{line}");
+    assert!(line.starts_with("{\"v\":2,"), "{line}");
     assert_eq!(
         serde_json::from_str::<StatsRecord>(&line).unwrap(),
         original
     );
 
-    let newer = line.replacen("{\"v\":1,", "{\"v\":1,\"added_later\":[1],", 1);
+    let newer = line.replacen("{\"v\":2,", "{\"v\":2,\"added_later\":[1],", 1);
     assert_eq!(
         serde_json::from_str::<StatsRecord>(&newer).unwrap(),
         original
