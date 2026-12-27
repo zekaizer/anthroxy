@@ -20,14 +20,14 @@ on the page, including reloading the router and deleting recordings.
 | Intercept | A setup guide that judges each step by what the listener saw — the listener (a warning, with an `allow` line built from the peers that connected, when it serves a LAN with no list), Claude Code pointed at it (the `anthroxy claude --intercept` line for one session, the settings for every session; done once a request came through, a warning when connections ended without one), a local model used, and, optional, the desktop app on Windows (a script to download, the command that runs it and the one that takes it back) — with the values to copy at each step; without `[intercept]`, the table to add, `intercept init` and the restart. With `[intercept]` (ADR-0023): the switch, with a button that turns it off or on as `anthroxy intercept off|on` does, and the clients whose refused certificate turned a host into a tunnel for their address, with a button that terminates them again; the listener's address and the peers it serves; since the router started, connections terminated per host, tunnelled, forwarded as plain HTTP, refused by `allow`, rejected and whose handshake failed, and requests routed and relayed per host; each model list's last answer (rows added, passed through unchanged, or its status); the CA's directory and SHA-256 fingerprint with a download of `ca.pem`, and the leaves issued; the peers that connected, newest first. |
 
 Time to first token, on every tab, runs from the request's arrival to the first
-content block of an event stream, or to the first byte of any other answer. A
-`message_start`, a ping or a keep-alive comment does not count: LiteLLM and vLLM
-send them while the prompt is still being read. A stream that produced no
-content has none. Output speed is the output tokens over the time from there to
-the end, for a streamed answer that completed; an answer that arrives within 100
-ms of its first content has none. Statistics lines written before version 2
-(`"v":1`) hold a stream's first byte of any kind, and both are read into the
-same figures until those lines pass `stats.retention`.
+content of an event stream, or to the first byte of any other answer. A
+`message_start`, a ping, a keep-alive comment or a block opened empty does not
+count: LiteLLM and vLLM send them while the prompt is still being read. A stream
+that produced no content has none. Output speed is the output tokens over the
+time from there to the end, for a streamed answer that completed; an answer that
+arrives within 100 ms of its first content has none. Statistics lines written
+before version 2 (`"v":1`) hold a stream's first byte of any kind, and both are
+read into the same figures until those lines pass `stats.retention`.
 
 Token counts are what the backend reported, and `–` or "not reported" is a count
 it never gave: a stream cut before its end has a prompt at most, since the

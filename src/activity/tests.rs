@@ -136,16 +136,17 @@ async fn an_event_stream_is_timed_to_its_first_content() {
     let start = "data: {\"type\":\"message_start\",\"message\":{}}\n\n";
     let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
     let comment = ": keep-alive\n\n";
-    let quiet = [start, ping, comment];
+    let empty = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+    let quiet = [start, ping, comment, empty];
     let stop = "data: {\"type\":\"message_stop\"}\n\n";
     for content in [
-        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"name\":\"Read\"}}\n\n",
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n",
     ] {
         let parts = [&quiet[..], &[content, content, stop]].concat();
         let view = timed("text/event-stream", &parts).await;
         let (ttfb, duration) = (view.ttfb_ms.unwrap(), view.duration_ms.unwrap());
-        assert!(ttfb >= 160, "the fourth part is the first content: {ttfb}");
+        assert!(ttfb >= 200, "the fifth part is the first content: {ttfb}");
         assert!(
             duration >= ttfb + 80,
             "a later content leaves it: {ttfb} {duration}"

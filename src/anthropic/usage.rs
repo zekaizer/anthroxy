@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::precedes_content;
 use crate::sse::{Frame, Parser};
 
 /// Token counts in the Anthropic sense: `input` excludes what was read from
@@ -114,9 +115,9 @@ impl UsageScanner {
         }
     }
 
-    /// Whether the answer itself has begun: the first content block of an event
-    /// stream, the first chunk of a document. A `message_start`, a ping or a
-    /// comment can go out before the model has generated anything.
+    /// Whether the answer itself has begun: the first content of an event stream,
+    /// by [`precedes_content`] as the stream's first-byte clock has it, or the
+    /// first chunk of a document.
     pub fn answering(&self) -> bool {
         self.answering
     }
@@ -207,7 +208,9 @@ impl UsageScanner {
                     self.overlay(event.get("usage"), true);
                     self.stopped(event.pointer("/delta/stop_reason"));
                 }
-                Some("content_block_start" | "content_block_delta") => self.answering = true,
+                Some("content_block_start" | "content_block_delta") => {
+                    self.answering |= !precedes_content(&frame.data);
+                }
                 Some("error") => self.error = error_text(&event),
                 _ => {}
             }
@@ -568,6 +571,30 @@ mod tests {
                 ..TokenUsage::default()
             })
         );
+    }
+
+    #[test]
+    fn a_block_opened_empty_is_no_content_yet() {
+        // LiteLLM up to 1.95.1 opens one before its backend has answered.
+        let mut scanner = UsageScanner::for_content_type(SSE);
+        for (data, answering) in [
+            (r#"{"type":"message_start","message":{}}"#, false),
+            (
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+                false,
+            ),
+            (
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}"#,
+                true,
+            ),
+        ] {
+            scanner.feed(event("e", data).as_bytes());
+            assert_eq!(scanner.answering(), answering, "{data}");
+        }
+        let mut scanner = UsageScanner::for_content_type(SSE);
+        let tool = r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"Read","input":{}}}"#;
+        scanner.feed(event("e", tool).as_bytes());
+        assert!(scanner.answering());
     }
 
     #[test]
