@@ -35,6 +35,10 @@ const state = {
   envFormat: "sh",
   requestsFilter: keptView.requestsFilter || "",
   errorsOnly: Boolean(keptView.errorsOnly),
+  /// The Requests list as the reader left it: how many rows it draws, the
+  /// newest request it has seen, and the row at the top of the window with
+  /// its place there, null for a list that was not scrolled.
+  requestsList: { shown: LIST_PAGE, newest: null, place: null },
   recordingsFilter: keptView.recordingsFilter || "",
   recordingPart: "request",
   recordingView: "sections",
@@ -1266,9 +1270,13 @@ function requests(view, selected) {
   const detail = h("aside", { class: "detail" });
   const master = h("div", { class: "master" });
   let data = null;
-  /// Rows the table draws, kept across the two-second poll so a refresh does
-  /// not fold back what the reader asked to see.
-  let shown = LIST_PAGE;
+  /// Outlives this view, so that coming back to the tab finds what was shown.
+  const list = state.requestsList;
+  /// Where the reader left the list, until the first reading is drawn.
+  let resume = list.place;
+  /// What Newer and Older lead to, and the buttons of the panel last drawn.
+  let neighbours = { through: "" };
+  let steps = [];
 
   /// What the filter and "Errors only" let through.
   const matcher = () => {
@@ -1327,24 +1335,37 @@ function requests(view, selected) {
     const columns = ["Ended", "Result", "Model", wide && ["First byte", "num"], ["Duration", "num"], ["Prompt / output", "num"], wide && ["Cache read", "num"]].filter(Boolean);
     let day = null;
     const matching = data.recent.filter(matches);
+    const at = matching.findIndex((v) => v.id === selected);
+    list.shown = Math.max(list.shown, at + 1);
+    // Through the list as filtered, or the whole one when the filter hides
+    // the open request.
+    const whole = at < 0 ? data.recent.findIndex((v) => v.id === selected) : -1;
+    neighbours = whole < 0
+      ? { newer: matching[at - 1], older: matching[at + 1], through: filtered ? " (filtered)" : "" }
+      : { newer: data.recent[whole - 1], older: data.recent[whole + 1], through: "" };
+    aimSteps();
     let above = null;
-    for (const run of turnRuns(matching.slice(0, shown))) {
+    let room = list.shown;
+    // Cut into turns before it is cut to length, so that a turn the end of
+    // the list runs through still counts all its requests.
+    for (const run of turnRuns(matching)) {
+      if (room <= 0) break;
       const head = run[0];
       // A clock alone is ambiguous once the router has run past midnight, and
       // a date on every row is the same date seventeen times.
-      const at = new Date(endOf(head)).toDateString();
-      if (at !== day) {
-        day = at;
+      const date = new Date(endOf(head)).toDateString();
+      if (date !== day) {
+        day = date;
         // `above` is left alone: a day bar between two rows of one session is
         // not a break in the session.
-        rows.push(h("tr", { class: "daybar" }, h("td", { colspan: columns.length }, dayLabel(endOf(head)))));
+        rows.push(h("tr", { class: "daybar", "data-key": `day:${date}` }, h("td", { colspan: columns.length }, dayLabel(endOf(head)))));
       }
       const barred = hasTurn(head);
       if (barred) {
         rows.push(turnBar(run, above && above.session, columns.length, narrowTo));
         above = head;
       }
-      for (const v of run) {
+      for (const v of run.slice(0, room)) {
         const effort = v.effort && (!barred || v.effort !== head.effort) ? h("span", { class: "muted" }, ` · ${v.effort}`) : null;
         rows.push(openRow(rowProps(v), () => go("requests", v.id),
           h("td", railCell(v.session, above && above.session, "flex"),
@@ -1366,16 +1387,37 @@ function requests(view, selected) {
             cacheShare(v.usage) ? h("div", { class: "sub" }, cacheShare(v.usage)) : null) : null));
         above = v;
       }
+      room -= run.length;
     }
-    const hidden = matching.length - Math.min(shown, matching.length);
+    const hidden = matching.length - Math.min(list.shown, matching.length);
     const more = h("button", { type: "button", class: "small", "data-key": "more" },
       `Show ${fmt.int(Math.min(LIST_PAGE, hidden))} more of ${fmt.int(hidden)} not shown`);
-    more.addEventListener("click", () => { shown += LIST_PAGE; draw(); });
+    more.addEventListener("click", () => { list.shown += LIST_PAGE; draw(); });
     rerender(recent,
       filtered && data.recent.length ? h("p", { class: "note" }, `${fmt.int(matching.length)} of ${fmt.int(data.recent.length)} finished request(s) match.`) : null,
       table(columns, rows,
         { empty: filtered ? "No finished request matches." : "No finished request since the router started." }),
       hidden ? h("p", { class: "note" }, more) : null);
+  };
+
+  /// Has the buttons lead to the neighbours the list last drawn gives.
+  const aimSteps = () => {
+    const { newer, older, through } = neighbours;
+    for (const [i, [label, to]] of [["Newer", newer], ["Older", older]].entries()) {
+      if (!steps[i]) continue;
+      steps[i].textContent = label + through;
+      steps[i].disabled = !to;
+      steps[i].title = to ? rowLabel(to) : "";
+      steps[i].onclick = () => go("requests", to.id);
+    }
+  };
+
+  /// Fresh buttons for a panel about to be drawn. Those of the panel it takes
+  /// the place of stay in it, where a redraw looks for the focus.
+  const drawSteps = () => {
+    steps = [0, 1].map(() => h("button", { type: "button", class: "small" }));
+    aimSteps();
+    return steps;
   };
 
   const draw = () => {
@@ -1386,8 +1428,8 @@ function requests(view, selected) {
   /// Whether the open request's last read failed for a reason another read
   /// can mend; one the router no longer holds is not asked for again.
   let detailMissed = false;
-  const readDetail = async (id, scroll) => {
-    const error = await showRequest(detail, id, scroll);
+  const readDetail = async (id, opening) => {
+    const error = await showRequest(detail, id, { opening, steps: drawSteps, wanted: () => id === selected && detail.isConnected });
     if (id === selected) detailMissed = Boolean(error);
   };
 
@@ -1405,6 +1447,9 @@ function requests(view, selected) {
       throw error;
     }
     noteServerTime(fresh.now);
+    // An answer that lands after the reader left the tab scrolls nothing and
+    // leaves the list as it was left.
+    if (!recent.isConnected) return;
     const flight = JSON.stringify(fresh.in_flight.map(({ elapsed_ms, ...rest }) => rest));
     const recentNow = JSON.stringify(fresh.recent);
     // An exchange still running keeps changing, so its detail is read again
@@ -1412,8 +1457,14 @@ function requests(view, selected) {
     // does not change again, and is read again only after a read that failed.
     if (selected && (detailMissed || (data && data.in_flight.some((v) => v.id === selected)))) readDetail(selected, false);
     if (recentNow !== drawnRecent) {
+      // What a reader is looking at stays drawn when others come in above it.
+      const arrived = fresh.recent.slice(0, Math.max(0, fresh.recent.findIndex((v) => v.id === list.newest)));
+      if (selected || resume || window.scrollY > 0) list.shown += arrived.filter(matcher()).length;
+      list.newest = fresh.recent.length ? fresh.recent[0].id : null;
+      const first = !data;
       data = fresh;
       draw();
+      if (first) settle();
     } else if (flight !== drawnFlight) {
       data = fresh;
       drawFlight();
@@ -1421,8 +1472,8 @@ function requests(view, selected) {
     drawnFlight = flight;
     drawnRecent = recentNow;
   };
-  filter.addEventListener("input", () => { state.requestsFilter = filter.value; shown = LIST_PAGE; draw(); });
-  errorsOnly.addEventListener("change", () => { state.errorsOnly = errorsOnly.checked; shown = LIST_PAGE; draw(); });
+  filter.addEventListener("input", () => { state.requestsFilter = filter.value; draw(); });
+  errorsOnly.addEventListener("change", () => { state.errorsOnly = errorsOnly.checked; draw(); });
 
   replace(master,
     panel("Recent", h("span", { class: "muted" }, "last ended first; kept in memory until restart"),
@@ -1431,15 +1482,56 @@ function requests(view, selected) {
     detail);
   view.append(inFlight, master);
 
-  /// Opens `id` beside the list, or closes what is open for null. The list
-  /// stays where it is: a detail drawn above it sent every click back to the
-  /// top of the page.
+  /// Whether the detail is below the list, as on a narrow window.
+  const stacked = () => getComputedStyle(detail).position === "static";
+
+  /// Puts a list the reader comes back to where they left it, the open
+  /// request on screen.
+  const settle = () => {
+    const left = resume && keyed(recent, resume.key);
+    if (left) window.scrollBy(0, left.getBoundingClientRect().top - resume.top);
+    resume = null;
+    if (!selected) return;
+    if (stacked()) {
+      if (detail.hasChildNodes()) reveal(detail);
+      return;
+    }
+    const row = keyed(view, selected);
+    if (row && !onScreen(row.getBoundingClientRect())) row.scrollIntoView({ block: "center" });
+  };
+
+  // Kept as the reader scrolls: once they are on another tab, the list and
+  // its place in the window are gone.
+  const keepPlace = () => {
+    if (!recent.isConnected) {
+      window.removeEventListener("scroll", keepPlace);
+      return;
+    }
+    const top = (row) => row.getBoundingClientRect().top;
+    const row = window.scrollY > 0 && [...recent.querySelectorAll("[data-key]")].find((row) => top(row) >= 0);
+    list.place = row ? { key: row.dataset.key, top: top(row) } : null;
+  };
+  window.addEventListener("scroll", keepPlace, { passive: true });
+
+  /// Opens `id` beside the list, or closes what is open for null. The row
+  /// opened or closed stays where it is on screen, or is brought there; the
+  /// focus goes back to it from a detail that closes.
   const open = (id) => {
+    const key = id || selected;
+    const before = key && keyed(view, key)?.getBoundingClientRect();
+    const active = document.activeElement;
+    const returning = !id && (active === document.body || detail.contains(active));
     selected = id;
-    draw();
     master.classList.toggle("open", Boolean(id));
+    draw();
     if (id) readDetail(id, true);
     else replace(detail);
+    const row = key && keyed(view, key);
+    if (!row) return;
+    if (before && onScreen(before)) window.scrollBy(0, row.getBoundingClientRect().top - before.top);
+    // Below the list the detail is what is brought on screen, once it is read.
+    else if (!id || !stacked()) row.scrollIntoView({ block: "center" });
+    if (returning) row.focus({ preventScroll: true });
   };
 
   const refresh = polled(recent, load, inFlight);
@@ -1576,23 +1668,37 @@ function turnStep(v) {
   return h("div", { class: "sub mono clamp", title: v.step }, v.step);
 }
 
-async function showRequest(target, id, scroll) {
+/// Draws request `id` in `target`, headed by the buttons `steps` makes for
+/// going to its neighbours.
+/// `opening` brings the panel on screen and the focus to its heading; without
+/// it an open panel is only drawn anew. An answer that is no longer `wanted`,
+/// because the reader went on to another request or tab, is dropped.
+async function showRequest(target, id, { opening, steps, wanted }) {
+  const show = (drawn) => {
+    drawn.querySelector("h2").tabIndex = -1;
+    rerender(target, drawn);
+    if (!opening) return;
+    target.scrollTop = 0;
+    reveal(target);
+    target.querySelector("h2").focus({ preventScroll: true });
+  };
   return guarded(target, async () => {
     const close = h("button", { type: "button", class: "small", onclick: () => go("requests") }, "Close");
     let v;
     try {
       v = await api(`/api/requests/${encodeURIComponent(id)}`);
     } catch (error) {
+      if (!wanted()) return;
       if (error.status !== 404) throw error;
-      rerender(target, forgotten(id, close));
-      if (scroll) reveal(target);
+      show(forgotten(id, close));
       return;
     }
+    if (!wanted()) return;
     const recording = v.recording
       ? h("button", { type: "button", class: "small", onclick: () => go("recordings", v.recording) }, "Open recording")
       : null;
     const p = v.params;
-    rerender(target, panel(`Request ${v.id}`, [recording, close],
+    show(panel(`Request ${v.id}`, [steps(), recording, close],
       h("div", { class: "form-row" }, v.status === null ? null : exchangeStatus(v), outcomeBadge(v)),
       v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
       v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
@@ -1626,7 +1732,6 @@ async function showRequest(target, id, scroll) {
         v.output_tokens_per_second ? fact("Output speed", fmt.rate(v.output_tokens_per_second)) : null,
         fact("Body", `${fmt.bytes(v.bytes)} sent to the client`)),
       v.error_body ? [h("h3", null, "Upstream error body"), h("pre", null, prettyJson(v.error_body))] : null));
-    if (scroll) reveal(target);
   });
 }
 
@@ -1642,13 +1747,22 @@ function forgotten(id, close) {
     h("p", null, h("button", { type: "button", class: "link", onclick: search }, "Look for its recording")));
 }
 
+function headerBottom() {
+  return document.querySelector("header.top").getBoundingClientRect().bottom;
+}
+
+/// Whether any of a box shows between the sticky header and the window's end.
+function onScreen({ top, bottom }) {
+  return bottom > headerBottom() && top < window.innerHeight;
+}
+
 /// Scrolls the page so `target` starts just below the sticky header, unless
-/// it already starts within the window. `scrollIntoView` does not know the
-/// header, and for a panel taller than the window it lines up the bottom.
+/// it already starts in the upper half of the window. `scrollIntoView` lines
+/// up the bottom of a panel taller than the window.
 function reveal(target) {
-  const header = document.querySelector("header.top").getBoundingClientRect().bottom;
+  const header = headerBottom();
   const top = target.getBoundingClientRect().top;
-  if (top >= header && top < window.innerHeight) return;
+  if (top >= header && top < window.innerHeight / 2) return;
   const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--space-4")) || 0;
   window.scrollTo({ top: window.scrollY + top - header - gap });
 }
