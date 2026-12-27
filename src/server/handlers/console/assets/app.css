@@ -219,7 +219,9 @@ header.top button { scroll-margin-top: calc(-1 * var(--page-top)); }
 }
 .brand { font-weight: 700; font-size: var(--text-lg); }
 .top-meta { color: var(--muted); font-size: var(--text-sm); display: flex; gap: var(--space-3); flex-wrap: wrap; }
-.top-meta:not(.holding) > .paused, .top-meta.holding > .read { display: none; }
+.reading { display: inline-grid; }
+.reading > * { grid-area: 1 / 1; }
+.top-meta:not(.holding) .paused, .top-meta.holding .read { visibility: hidden; }
 .spacer { flex: 1; }
 
 nav.tabs {

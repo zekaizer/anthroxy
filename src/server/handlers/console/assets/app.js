@@ -223,7 +223,7 @@ function readingPlace() {
     marks.push({
       node, find, within,
       top: top - edge(within),
-      outer: node.querySelector(PLACES) !== null,
+      outer: node.matches(".daybar, .turnbar, .strip tr") || node.querySelector(PLACES) !== null,
       away: Math.max(top - line, line - bottom, 0),
     });
   }
@@ -848,9 +848,9 @@ function polled(target, load, before = target) {
         replace(target, banner(`Could not load: ${error.message}`));
         return;
       }
+      const place = readingPlace();
       if (!notice) {
         notice = h("div", { class: "banner warn", role: "status" });
-        const place = readingPlace();
         before.parentNode.insertBefore(notice, before);
       }
       replace(notice, "Showing the last reading from ", rel(new Date(fresh).toISOString()),
@@ -1030,13 +1030,15 @@ async function refreshHeader() {
     header.pill = healthPill(status.health);
     replace(header.meta,
       header.pill,
-      // Every tab refreshes itself; this says whether what is on screen is
-      // still being fed, which nothing did.
-      h("span", { class: "read" }, "read ", rel(new Date(serverNow()).toISOString())),
-      h("span", { class: "paused" }, "paused: text selected"),
       h("span", null, status.version),
       h("span", null, "up ", since(status.started_at, "uptime")),
-      h("span", null, status.listen));
+      h("span", null, status.listen),
+      // Every tab refreshes itself; this says whether what is on screen is
+      // still being fed, which nothing did. Last, since the shorter of the two
+      // leaves the longer one's room free.
+      h("span", { class: "reading" },
+        h("span", { class: "read" }, "read ", rel(new Date(serverNow()).toISOString())),
+        h("span", { class: "paused" }, "paused: text selected")));
   } catch (error) {
     if (error instanceof SignedOut) return;
     // What was read last stays, its age still counting; only the pill says
