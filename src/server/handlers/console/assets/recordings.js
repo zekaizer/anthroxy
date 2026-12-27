@@ -388,7 +388,8 @@ function recordings(view, opened) {
   };
 
   /// Shows the list again at the entry last open, as far down the window as
-  /// the row the reader left it by, then reads what was recorded meanwhile.
+  /// the row the reader left it by, then reads what was recorded meanwhile,
+  /// which moves nothing: the row has the focus.
   const back = () => {
     draw(true, last);
     if (rows.has(last)) {
@@ -404,6 +405,11 @@ function recordings(view, opened) {
 
   let boxFor = null;
 
+  /// Whether rows are being read, which new ones then neither move nor fold.
+  /// At the top of the page the reader watches rows arrive, unless one there
+  /// has the focus.
+  const held = () => Boolean(opened) || window.scrollY > 0 || rows.has(focusPlace(list)?.key);
+
   let drawn = null;
   const load = async () => {
     data = await api("/api/recordings");
@@ -414,9 +420,13 @@ function recordings(view, opened) {
     drawn = signature;
     // Numbered before the filter leaves any out, so it can name them all.
     for (const e of data.entries) if (e.session) sessionNumber(e.session);
-    // At the top of the page the reader watches rows arrive; anywhere else
-    // what they are reading stays.
-    draw(Boolean(opened) || window.scrollY > 0);
+    const focused = rows.get(focusPlace(list)?.key);
+    // `rerender` holds nothing at the top of the page.
+    const place = focused && window.scrollY === 0
+      ? { marks: [{ node: focused, within: null, top: focused.getBoundingClientRect().top, find: placeSelector(focused) }], y: 0 }
+      : null;
+    draw(held());
+    holdPlace(place);
     // What the open recording shows is read from the entry as it now stands.
     if (opened) open(opened);
   };

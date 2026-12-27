@@ -86,8 +86,10 @@ two sessions share one.
   for a message), and give one to a block of text without rows and to a line
   that others can appear above; a text that is clipped once it is long is a
   `data-cap` box, short or long, whose button carries `data-expand`. Only at the
-  very top of the page do new rows push the old ones down. While text is
-  selected no refresh starts, and the header says so.
+  very top of the page do new rows push the old ones down, and on the Recordings
+  list not even there while a row has the focus, as the one last open has on the
+  way back to it. While text is selected no refresh starts, and the header says
+  so.
 - **`title` is not documentation.** It is for the value a cell had to shorten,
   such as a session id under its number.
 
