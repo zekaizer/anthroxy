@@ -866,16 +866,18 @@ function requestView(exchange) {
       s.sized === false ? null : [h("span", { class: "size" }, fmt.bytes(sum(s.items))), h("span", { class: "bar" }, fill)]);
     return { section: s, button, count };
   });
-  const show = (id) => {
+  const show = (id, whole = false) => {
     state.requestSection = id;
+    state.requestWhole = whole;
     const needle = lowered(state.requestFind.trim());
     const ctx = {
       ...links,
       needle,
+      whole,
       reveal,
       inPlace: (index) => {
-        showWhole();
-        reveal(index);
+        show("messages", true);
+        reveal(index, ".item-body mark");
       },
       openMessages: () => show("messages"),
     };
@@ -890,16 +892,11 @@ function requestView(exchange) {
     }
     replace(content, sections.find((s) => s.id === id).render(ctx));
   };
-  const showWhole = () => {
-    state.requestFind = "";
-    find.value = "";
-    show("messages");
-  };
   /// Opens message `index` and goes to it, or to the block in it that
   /// `selector` names.
   const reveal = (index, selector) => {
     const shownMessage = () => content.querySelector(`[data-message="${index}"]`);
-    if (!shownMessage()) showWhole();
+    if (!shownMessage()) show("messages", true);
     const message = shownMessage();
     if (!message) return;
     message.open = true;
@@ -907,9 +904,11 @@ function requestView(exchange) {
     // to be there to be gone to.
     message.dispatchEvent(new Event("toggle"));
     const target = (selector && message.querySelector(selector)) || message;
-    target.scrollIntoView({ block: "start", behavior: "smooth" });
+    // The start of a message or a block, and what Find found with the lines
+    // around it.
+    target.scrollIntoView({ block: target.matches("mark") ? "center" : "start", behavior: "smooth" });
     // The way back from a block, and the message's own line otherwise.
-    target.querySelector("summary, button")?.focus({ preventScroll: true });
+    (target.querySelector("summary, button") || message.querySelector("summary")).focus({ preventScroll: true });
     target.classList.add("flash");
     setTimeout(() => target.classList.remove("flash"), 1500);
   };
@@ -923,7 +922,7 @@ function requestView(exchange) {
   // A request that answers tool calls has no turn to show, so it opens on
   // what it carries rather than on a section that would say only that.
   const wanted = !prompt && state.requestSection === "prompt" ? "messages" : state.requestSection;
-  show(sections.some((s) => s.id === wanted) ? wanted : "prompt");
+  show(sections.some((s) => s.id === wanted) ? wanted : "prompt", state.requestWhole);
   return [h("div", { class: "controls" }, find, found), h("div", { class: "inspect" },
     h("nav", { class: "section-nav", "aria-label": "Request sections" }, tabs.map(({ button }) => button)), content)];
 }
@@ -1234,6 +1233,13 @@ function promptSection(exchange, doc, prompt, ctx) {
 }
 
 function messagesSection(doc, shown, ctx) {
+  if (ctx.needle && ctx.whole) {
+    return [
+      h("p", { class: "note" }, `All ${doc.messages.length} message(s); ${shown.length} contain the text. `,
+        h("button", { type: "button", class: "link small", onclick: ctx.openMessages }, "show only those")),
+      doc.messages.map((m) => messageItem(m, ctx, false)),
+    ];
+  }
   return [
     ctx.needle ? h("p", { class: "note" }, matchNote(shown.length, `of ${doc.messages.length} message(s) contain the text`)) : null,
     shown.map((m, i) => messageItem(m, ctx, Boolean(ctx.needle) && i < UNFOLDED_MATCHES,

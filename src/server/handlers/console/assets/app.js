@@ -46,6 +46,8 @@ const state = {
   recordingView: "sections",
   requestSection: "prompt",
   requestFind: "",
+  /// The message list is whole, with what `requestFind` finds only marked.
+  requestWhole: false,
   /// Recording `requestFind` was typed in.
   inspected: null,
   lastProbe: null,
