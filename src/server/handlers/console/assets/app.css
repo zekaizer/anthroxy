@@ -156,6 +156,8 @@ textarea {
   min-width: 0;
 }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Focused by the page to say where the reader is, and nothing to operate. */
+h2:focus-visible { outline: none; }
 
 /* Drawn, not native: a row of native checkboxes beside styled buttons is two
    visual languages in one line. */

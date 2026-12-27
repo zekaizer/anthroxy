@@ -464,11 +464,14 @@ function entryFacts(e) {
 let live = null;
 
 async function inspect(target, name, files, neighbors, listed) {
+  // What was read out of the request stands when the recording is opened again
+  // at its end: a comparison takes as many files as it reads.
+  const parsed = live?.name === name ? live.parsed : {};
+  delete parsed.response;
   live = null;
   // Find text belongs to the recording it was typed in: carried into another
   // one it hides everything and reads as a recording with nothing in it.
-  const opening = state.inspected !== name;
-  if (opening) {
+  if (state.inspected !== name) {
     state.requestFind = "";
     state.inspected = name;
   }
@@ -489,7 +492,7 @@ async function inspect(target, name, files, neighbors, listed) {
       name,
       files: { meta, request, response },
       meta: meta ? parseJson(meta.text) : null,
-      parsed: {},
+      parsed,
     };
     if (exchange.meta instanceof Error) exchange.meta = null;
     // The body is read only when there is no path to go by: parsing a large
@@ -503,20 +506,24 @@ async function inspect(target, name, files, neighbors, listed) {
       ? listed.filter((e) => e.session === session && e.name < name && e.path === exchange.meta.path).slice(0, COMPARED)
       : [];
 
-    const partSwitch = h("span", { class: "segmented", role: "group", "aria-label": "File" });
-    const viewSwitch = h("span", { class: "segmented", role: "group", "aria-label": "View" });
     const body = h("div");
     const facts = h("div");
+    const drawFacts = () => rerender(facts, summaryFacts(exchange, drawFacts));
+    const read = () => (state.recordingView === "raw"
+      ? rawView(exchange, exchange.files[state.recordingPart])
+      : sectionsView(exchange, state.recordingPart));
+    // The summary after the body: a big response is folded for the view that
+    // shows it, and the tokens it then knows belong up there.
     const draw = () => {
-      // The summary too: a big response is folded for the view that shows
-      // it, and the tokens it then knows belong up here.
-      replace(facts, summaryFacts(exchange, draw));
-      replace(partSwitch, PARTS.map(([id, label]) =>
-        h("button", { type: "button", "aria-pressed": state.recordingPart === id ? "true" : "false", onclick: () => { state.recordingPart = id; draw(); } }, label)));
-      replace(viewSwitch, VIEWS.map(([id, label]) =>
-        h("button", { type: "button", "aria-pressed": state.recordingView === id ? "true" : "false", onclick: () => { state.recordingView = id; draw(); } }, label)));
-      const file = exchange.files[state.recordingPart];
-      rerender(body, state.recordingView === "raw" ? rawView(exchange, file) : sectionsView(exchange, state.recordingPart));
+      replace(body, read());
+      drawFacts();
+    };
+    // The buttons stay and only say which is pressed, so the focus stays too.
+    const segmented = (label, key, options) => {
+      const press = () => buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(options[i][0] === state[key])));
+      const buttons = options.map(([id, text]) => h("button", { type: "button", onclick: () => { state[key] = id; press(); draw(); } }, text));
+      press();
+      return h("span", { class: "segmented", role: "group", "aria-label": label }, buttons);
     };
     // Both step through the list as filtered, which is what a reader who
     // left a filter on has to be told before a gap reads as a lost recording.
@@ -530,27 +537,36 @@ async function inspect(target, name, files, neighbors, listed) {
       onclick: () => go("recordings", entry.name),
     }, filtered ? `${label} (filtered)` : label);
     const title = exchange.meta ? exchange.meta.request_id : name;
-    rerender(target, panel(`Recording ${title}`, [step("Newer", neighbors.newer), step("Older", neighbors.older), close],
-      facts,
-      h("div", { class: "controls" }, partSwitch, viewSwitch),
-      body));
+    // Whole before it is handed over: `rerender` puts back what the reader
+    // had open and where they were, which an empty body has no room for.
     draw();
-    // Reading a growing recording again rebuilds the summary and the body
-    // alone. Rebuilding the panel around them is what a reader sees as a
-    // flicker, and none of it has changed.
+    const whole = panel(`Recording ${title}`, [step("Newer", neighbors.newer), step("Older", neighbors.older), close],
+      facts,
+      h("div", { class: "controls" }, segmented("File", "recordingPart", PARTS), segmented("View", "recordingView", VIEWS)),
+      body);
+    const heading = whole.querySelector("h2");
+    heading.tabIndex = -1;
+    const opening = !target.querySelector("h2");
+    rerender(target, whole);
+    // Only the response of a recording still being written grows, so only what
+    // shows it is drawn again.
     live = {
       name,
+      parsed: exchange.parsed,
       refresh: async () => {
         const grown = await firstRecordedFile(name, responses);
         if (!grown || grown.text === exchange.files.response?.text) return;
         exchange.files.response = grown;
-        exchange.parsed = {};
-        draw();
+        delete exchange.parsed.response;
+        if (state.recordingPart === "response") rerender(body, read());
+        drawFacts();
       },
     };
-    // Clear of the sticky header, which "nearest" would leave it under. Only
-    // on opening: doing it on every re-read would pull the page about.
-    if (opening) target.scrollIntoView({ block: "start" });
+    // Only on opening: doing it on every re-read would pull the page about.
+    if (opening) {
+      target.scrollIntoView({ block: "start" });
+      heading.focus({ preventScroll: true });
+    }
   });
 }
 
@@ -629,7 +645,7 @@ function summaryFacts(exchange, redraw) {
     && !("response" in exchange.parsed);
   const response = foldable && !heavy ? parsedOnce(exchange, "response", () => foldResponse(file, exchange.dialect)) : null;
   const usage = response && !(response instanceof Error) && response.usage ? usageText(response.usage) : null;
-  return h("dl", { class: "facts" },
+  return h("dl", { class: "facts", "data-key": "facts" },
     fact("Request", `${m.method} ${m.path}${m.stream ? " (stream)" : ""}, ${fmt.time(m.received_at)}`),
     // The line the list draws this recording by, so what a reader clicked is
     // the first thing the panel says.
@@ -721,9 +737,21 @@ function requestView(exchange) {
   const total = sum(doc.messages) + sum(doc.system) + sum(doc.tools) + sum(doc.params) || 1;
   const find = h("input", { type: "text", placeholder: "Find in this request", "aria-label": "Find in the request", value: state.requestFind });
   const found = h("span", { class: "muted" });
-  const nav = h("nav", { class: "section-nav", "aria-label": "Request sections" });
+
   const content = h("div", { class: "section-body" });
   const links = toolLinks(doc);
+  // The buttons stay and only their count and state change, so the focus
+  // stays too.
+  const tabs = sections.map((s) => {
+    const fill = h("span");
+    fill.style.width = `${Math.min(100, (sum(s.items) / total) * 100)}%`;
+    const count = h("span", { class: "count" });
+    const button = h("button", { type: "button", onclick: () => show(s.id) },
+      h("span", { class: "label" }, s.label),
+      count,
+      s.sized === false ? null : [h("span", { class: "size" }, fmt.bytes(sum(s.items))), h("span", { class: "bar" }, fill)]);
+    return { section: s, button, count };
+  });
   const show = (id) => {
     state.requestSection = id;
     const needle = lowered(state.requestFind.trim());
@@ -740,15 +768,12 @@ function requestView(exchange) {
     replace(found, needle
       ? `${sections.reduce((n, s) => n + (s.filters === false ? 0 : matching(s.items, needle).length), 0)} matching item(s)`
       : "");
-    replace(nav, sections.map((s) => {
-      const fill = h("span");
-      fill.style.width = `${Math.min(100, (sum(s.items) / total) * 100)}%`;
-      const hits = needle && s.filters !== false ? matching(s.items, needle).length : null;
-      return h("button", { type: "button", class: hits === 0 ? "empty" : null, "aria-current": s.id === id ? "true" : null, onclick: () => show(s.id) },
-        h("span", { class: "label" }, s.label),
-        h("span", { class: "count" }, hits === null ? String(s.count) : `${hits} found`),
-        s.sized === false ? null : [h("span", { class: "size" }, fmt.bytes(sum(s.items))), h("span", { class: "bar" }, fill)]);
-    }));
+    for (const { section, button, count } of tabs) {
+      const hits = needle && section.filters !== false ? matching(section.items, needle).length : null;
+      count.textContent = hits === null ? String(section.count) : `${hits} found`;
+      button.classList.toggle("empty", hits === 0);
+      button.setAttribute("aria-current", String(section.id === id));
+    }
     replace(content, sections.find((s) => s.id === id).render(ctx));
   };
   const showWhole = () => {
@@ -776,17 +801,17 @@ function requestView(exchange) {
   };
   let typing = null;
   find.addEventListener("input", () => {
+    // At once, for a redraw that comes before the pause.
+    state.requestFind = find.value;
     clearTimeout(typing);
-    typing = setTimeout(() => {
-      state.requestFind = find.value;
-      show(state.requestSection);
-    }, 150);
+    typing = setTimeout(() => show(state.requestSection), 150);
   });
   // A request that answers tool calls has no turn to show, so it opens on
   // what it carries rather than on a section that would say only that.
   const wanted = !prompt && state.requestSection === "prompt" ? "messages" : state.requestSection;
   show(sections.some((s) => s.id === wanted) ? wanted : "prompt");
-  return [h("div", { class: "controls" }, find, found), h("div", { class: "inspect" }, nav, content)];
+  return [h("div", { class: "controls" }, find, found), h("div", { class: "inspect" },
+    h("nav", { class: "section-nav", "aria-label": "Request sections" }, tabs.map(({ button }) => button)), content)];
 }
 
 /// A Messages or Chat Completions body as parameters, system blocks, tools
