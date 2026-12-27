@@ -247,11 +247,18 @@ function walkViewState(el, visit) {
   }
 }
 
-/// The match for `select` after `node` in document order within `el`.
+/// The match for `select` after `node` in document order within `el`, but for
+/// what a closed `<details>` holds: one that was open once keeps its content,
+/// and the redrawn one has none to count the matches by.
 function nextMatch(el, node, select) {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
   if (node) walker.currentNode = node;
-  while (walker.nextNode()) if (walker.currentNode.matches(select)) return walker.currentNode;
+  while (walker.nextNode()) {
+    const found = walker.currentNode;
+    if (!found.matches(select)) continue;
+    const closed = found.parentElement.closest("details:not([open])");
+    if (!closed || !el.contains(closed)) return found;
+  }
   return null;
 }
 
