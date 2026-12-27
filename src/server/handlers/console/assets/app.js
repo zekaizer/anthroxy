@@ -1567,7 +1567,9 @@ function dayLabel(at) {
 }
 
 /// The whole prompt: what the backend read anew, from its cache, and into it.
+/// Null for a backend that reported none of them.
 function promptTokens(usage) {
+  if (usage.input === null && !cacheKnown(usage)) return null;
   return usage.input + usage.cache_read + usage.cache_creation;
 }
 

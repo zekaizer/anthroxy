@@ -1883,6 +1883,17 @@ function blockKey(index) {
   return String(index);
 }
 
+/// The counts of a stream's `usage` that say something, null for none, as the
+/// router reads them: a null count leaves the one before it standing, and a
+/// prompt of 0 tokens is a placeholder, as is an output of 0 beside it.
+function reportedCounts(usage) {
+  const said = Object.entries(usage).filter(([, count]) => count !== null);
+  const prompt = said.filter(([key]) => key !== "output_tokens");
+  const placeholder = usage.input_tokens === 0 && !nestedCreation(usage.cache_creation) && prompt.every(([, count]) => !(count > 0));
+  const kept = placeholder ? said.filter(([key, count]) => key === "output_tokens" && count > 0) : said;
+  return kept.some(([, count]) => typeof count === "number") ? Object.fromEntries(kept) : null;
+}
+
 function foldAnthropicStream(frames) {
   const out = { blocks: [], stop: null, usage: null, model: null, error: null, events: new Map(), malformed: 0 };
   // Keyed by the index the stream gives, which is whatever the backend sent:
@@ -1904,10 +1915,9 @@ function foldAnthropicStream(frames) {
     out.events.set(d.type, (out.events.get(d.type) || 0) + 1);
     if (d.type === "message_start" && d.message) {
       out.model = d.message.model || null;
-      // As the router reads it: the output count here is a placeholder, and
-      // so is a prompt of 0 tokens.
+      // As the router reads it: the output count here is a placeholder.
       const { output_tokens: _, ...prompt } = d.message.usage || {};
-      out.usage = Object.values(prompt).some((count) => count > 0) ? prompt : null;
+      out.usage = reportedCounts(prompt);
     } else if (d.type === "content_block_start") {
       open.set(blockKey(d.index), { ...d.content_block, partial: "" });
     } else if (d.type === "content_block_delta" && open.has(blockKey(d.index))) {
@@ -1923,9 +1933,8 @@ function foldAnthropicStream(frames) {
       open.delete(blockKey(d.index));
     } else if (d.type === "message_delta") {
       if (d.delta && d.delta.stop_reason) out.stop = d.delta.stop_reason;
-      // A null count leaves the one before it standing.
-      const said = Object.entries(d.usage || {}).filter(([, count]) => count !== null);
-      if (said.length) out.usage = { ...out.usage, ...Object.fromEntries(said) };
+      const said = reportedCounts(d.usage || {});
+      if (said) out.usage = { ...out.usage, ...said };
     } else if (d.type === "error") {
       out.error = d.error || d;
     }
