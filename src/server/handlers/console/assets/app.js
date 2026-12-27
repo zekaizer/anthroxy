@@ -1302,7 +1302,7 @@ function requests(view, selected) {
     // row is a third of the first screen spent saying so.
     rerender(inFlight, running.length
       ? table(
-        ["Started", ["Elapsed", "num"], ["Last byte", "num"], "Status", "Model", ["First byte", "num"], ["Bytes", "num"]],
+        ["Started", ["Elapsed", "num"], ["Last byte", "num"], "Status", "Model", ["First token", "num"], ["Bytes", "num"]],
         running.map((v, i) =>
           openRow(rowProps(v), () => go("requests", v.id),
             h("td", railCell(v.session, running[i - 1] && running[i - 1].session, "flex"),
@@ -1332,7 +1332,7 @@ function requests(view, selected) {
     // Beside an open detail the list has two thirds of the width, and the
     // detail has both numbers.
     const wide = !selected;
-    const columns = ["Ended", "Result", "Model", wide && ["First byte", "num"], ["Duration", "num"], ["Prompt / output", "num"], wide && ["Cache read", "num"]].filter(Boolean);
+    const columns = ["Ended", "Result", "Model", wide && ["First token", "num"], ["Duration", "num"], ["Prompt / output", "num"], wide && ["Cache read", "num"]].filter(Boolean);
     let day = null;
     const matching = data.recent.filter(matches);
     const at = matching.findIndex((v) => v.id === selected);
@@ -1723,7 +1723,7 @@ async function showRequest(target, id, { opening, steps, wanted }) {
       h("dl", { class: "facts" },
         fact("Backend", v.backend ? `${v.backend} (${v.kind}), upstream model ${v.upstream_model}` : "–"),
         fact("Status", v.status === null ? "–" : `${v.status}${v.attempts ? ` after ${v.attempts} attempt(s)` : ""}${v.credential_refreshed ? ", one re-sent with a re-acquired credential" : ""}`),
-        fact("Timing", [`headers ${fmt.ms(v.latency_ms)}, first byte ${fmt.ms(v.ttfb_ms)}, `,
+        fact("Timing", [`headers ${fmt.ms(v.latency_ms)}, first token ${fmt.ms(v.ttfb_ms)}, `,
           v.outcome ? `total ${fmt.ms(v.duration_ms)}` : ["running for ", since(v.received_at, "ms")],
           v.outcome || !v.last_byte_at ? null : [", last byte ", rel(v.last_byte_at)]]),
         v.stop_reason ? fact("Stop reason", h("span", { class: "mono" }, v.stop_reason)) : null,
@@ -1869,7 +1869,7 @@ function statsContent(data) {
   });
   const dayRows = report.days.map((row) => statsRow(row, h("td", { class: "nowrap mono" }, row.key)));
   const headers = (...first) => [...first, ["Requests", "num"], ["Errors", "num"], ["Retried", "num"], ["Left", "num"],
-    ["First byte p50 / p95", "num"], ["Duration p50 / p95", "num"], ["Input", "num"], ["Output", "num"],
+    ["First token p50 / p95", "num"], ["Duration p50 / p95", "num"], ["Input", "num"], ["Output", "num"],
     ["Cache read", "num"], ["Cache write", "num"], ["Cache hit", "num"], ["Speed", "num"]];
   drawCompare();
   return [
@@ -1894,7 +1894,7 @@ function statsContent(data) {
     h("h3", null, "By day (UTC)"),
     table(headers("Date"), dayRows, { empty: "No request in this range." }),
     h("p", { class: "note" },
-      "Latency percentiles count successful, complete requests only; speed is output tokens over the time after the first byte of streamed answers. ",
+      "Latency percentiles count successful, complete requests only; speed is output tokens over the time after the first token of streamed answers. ",
       "A hit rate counts only the requests whose backend reported cache counters at all — vLLM ships with prefix caching on and ",
       h("code", null, "--enable-prompt-tokens-details"), " off, and SGLang with ",
       h("code", null, "--enable-cache-report"), " off, so a silent backend is not one that never hit. Files: ",
@@ -1959,7 +1959,7 @@ function toggleCompared(report, key) {
 const COMPARE_CHARTS = [
   { title: "Requests", kind: "lines", integer: true, axis: "count", format: "int", of: (row) => row.requests },
   { title: "Error rate", kind: "lines", axis: "pct", format: "pct", of: (row) => (row.requests ? row.errors / row.requests : null) },
-  { title: "Time to first byte", subtitle: "p50", kind: "lines", axis: "ms", format: "ms", of: (row) => row.ttfb_p50_ms },
+  { title: "Time to first token", subtitle: "p50", kind: "lines", axis: "ms", format: "ms", of: (row) => row.ttfb_p50_ms },
   { title: "Output speed", subtitle: "tokens per second of streamed answers", kind: "lines", axis: "rate", format: "rate", of: (row) => row.output_tokens_per_second },
 ];
 
@@ -2133,7 +2133,7 @@ function statsCharts(report) {
       ],
     }),
     chart({
-      title: "Time to first byte",
+      title: "Time to first token",
       kind: "lines",
       axis: axisFormat.ms,
       format: fmt.ms,
@@ -2328,7 +2328,7 @@ function drawChart(plot, tip, spec, width) {
 function seriesTable(report) {
   return h("details", { class: "chart-table" },
     h("summary", null, "Chart data as a table"),
-    table(["When", ["Requests", "num"], ["Errors", "num"], ["Prompt", "num"], ["From cache", "num"], ["Output", "num"], ["First byte p50 / p95", "num"], ["Speed", "num"]],
+    table(["When", ["Requests", "num"], ["Errors", "num"], ["Prompt", "num"], ["From cache", "num"], ["Output", "num"], ["First token p50 / p95", "num"], ["Speed", "num"]],
       [...report.series].reverse().map((row) => h("tr", null,
         h("td", { class: "nowrap" }, bucketLabel(row.key, report.bucket, true)),
         h("td", { class: "num" }, fmt.int(row.requests)),
@@ -2704,7 +2704,7 @@ function smokeContent(s) {
     h("dl", { class: "facts" },
       fact("Status", [statusBadge(s.status), " ", h("button", { type: "button", class: "link", onclick: () => go("requests", s.request_id) }, s.request_id)]),
       fact("Route", s.backend ? `${s.model} → ${s.backend} / ${s.upstream_model}${s.stream ? " (stream)" : ""}` : s.model),
-      fact("Timing", `first byte ${fmt.ms(s.ttfb_ms)}, total ${fmt.ms(s.duration_ms)}${s.output_tokens_per_second ? `, ${fmt.rate(s.output_tokens_per_second)}` : ""}`),
+      fact("Timing", `first token ${fmt.ms(s.ttfb_ms)}, total ${fmt.ms(s.duration_ms)}${s.output_tokens_per_second ? `, ${fmt.rate(s.output_tokens_per_second)}` : ""}`),
       fact("Tokens", s.usage ? `input ${fmt.int(s.usage.input)}, output ${fmt.int(s.usage.output)}, cache read ${fmt.int(s.usage.cache_read)}` : "not reported")),
     s.text ? h("div", { class: "answer" }, s.text)
       : s.status < 400 && !s.error
