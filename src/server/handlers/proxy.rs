@@ -434,6 +434,7 @@ async fn handle(
                 let events = is_event_stream(upstream.response.headers());
                 let relay = Relay::new(
                     upstream.bytes_stream(),
+                    &backend.name,
                     span,
                     started,
                     recorder,
@@ -465,6 +466,7 @@ async fn handle(
                     let events = is_event_stream(upstream.response.headers());
                     let relay = Relay::new(
                         upstream.bytes_stream(),
+                        &backend.name,
                         span,
                         started,
                         recorder,

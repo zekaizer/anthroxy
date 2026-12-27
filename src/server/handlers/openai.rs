@@ -76,6 +76,7 @@ pub async fn body(
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         let relay = Relay::new(
             upstream.bytes_stream(),
+            backend,
             span,
             started,
             recorder,

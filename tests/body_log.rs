@@ -938,6 +938,49 @@ async fn a_client_that_leaves_on_an_error_event_does_not_hide_the_error() {
 }
 
 #[tokio::test]
+async fn every_record_names_the_backend_that_broke_off_a_stream() {
+    let hi = chunk(json!({"role": "assistant", "content": "hi"}), None);
+    for (kind, first) in [
+        (BackendKind::Anthropic, "event: ping\ndata: {}\n\n"),
+        (BackendKind::OpenAi, hi.as_str()),
+    ] {
+        let first = first.to_owned();
+        let records = records_of(
+            kind,
+            true,
+            move |_| {
+                let first = first.clone();
+                let chunks = futures_util::stream::once(async { Ok(first) }).chain(
+                    futures_util::stream::once(async {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Err(std::io::Error::other("connection reset"))
+                    }),
+                );
+                Response::builder()
+                    .header("content-type", SSE)
+                    .body(Body::from_stream(chunks))
+                    .unwrap()
+            },
+            read_whole,
+        )
+        .await;
+        records.assert_failed(&format!("{kind:?}"), "error decoding response body");
+        let outcome = records.meta["outcome"].as_str().unwrap();
+        assert!(
+            outcome.starts_with("upstream_error: backend `mock` broke off its response: "),
+            "{kind:?}: {outcome}"
+        );
+        if kind == BackendKind::Anthropic {
+            assert_eq!(
+                records.view.error.as_deref(),
+                outcome.strip_prefix("upstream_error: "),
+                "the client saw no text, so both records give the same one"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_error_event_is_the_reason_even_when_the_stream_then_breaks_off() {
     let event = "data: {\"error\":{\"message\":\"too busy\",\"type\":\"server_error\"}}\n\n";
     for (kind, event) in [

@@ -49,6 +49,7 @@ impl RelayOutcome {
 /// it after the stream ended, and only then knows whether the exchange failed.
 pub struct Relay<S> {
     inner: S,
+    backend: String,
     span: Span,
     recorder: Option<Recorder>,
     cut: watch::Receiver<bool>,
@@ -69,6 +70,7 @@ impl<S> Relay<S> {
     /// recording ends with.
     pub fn new(
         inner: S,
+        backend: &str,
         span: Span,
         started: Instant,
         recorder: Option<Recorder>,
@@ -77,6 +79,7 @@ impl<S> Relay<S> {
     ) -> Self {
         Self {
             inner,
+            backend: backend.to_owned(),
             span,
             recorder,
             cut,
@@ -162,7 +165,12 @@ where
                 Poll::Ready(Some(Ok(chunk)))
             }
             Poll::Ready(Some(Err(error))) => {
-                let text = error.to_string();
+                let text = match &error {
+                    BodyError::Upstream(_) => {
+                        format!("backend `{}` broke off its response: {error}", this.backend)
+                    }
+                    BodyError::TimedOut(_) | BodyError::TooLarge { .. } => error.to_string(),
+                };
                 let _ = this.failure.set(text.clone());
                 this.end(RelayOutcome::UpstreamError(text));
                 Poll::Ready(Some(Err(std::io::Error::other(error))))
