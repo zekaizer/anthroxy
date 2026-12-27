@@ -1604,7 +1604,7 @@ function promptTokens(usage) {
 /// cached nothing, and saying 0% would be an answer it never gave.
 function cacheShare(usage) {
   if (!usage) return null;
-  if (!cacheKnown(usage)) return h("span", { class: "faint", title: "The backend reported no cache counters" }, "not reported");
+  if (!cacheKnown(usage)) return h("span", { class: "faint", title: "The backend reported no cache counters, as LiteLLM does when nothing was read from the cache" }, "not reported");
   const prompt = promptTokens(usage);
   return prompt ? fmt.pct(usage.cache_read / prompt) : null;
 }
@@ -1825,7 +1825,7 @@ function tokenFacts(usage) {
   return [`prompt ${fmt.int(prompt)}, output ${fmt.int(usage.output)}`,
     h("div", { class: "sub" }, cacheKnown(usage)
       ? `${fmt.int(usage.input)} new · ${fmt.int(usage.cache_read)} read from cache${prompt ? ` (${fmt.pct(usage.cache_read / prompt)})` : ""} · ${fmt.int(usage.cache_creation)} written`
-      : "the backend reported no cache counters")];
+      : "the backend reported no cache counters, as LiteLLM does when nothing was read from the cache")];
 }
 
 /// JSON laid out in lines with every value as it was written, which a parse
@@ -1975,7 +1975,7 @@ function statsContent(data) {
     table(headers("Date"), dayRows, { empty: "No request in this range." }),
     h("p", { class: "note" },
       "Latency percentiles count successful, complete requests only; speed is output tokens over the time after the first token of streamed answers. ",
-      "A hit rate counts only the requests whose backend reported cache counters at all — vLLM ships with prefix caching on and ",
+      "A hit rate counts only the models whose backend reports cache counters at all; of those, a request without them counts as a miss. vLLM ships with prefix caching on and ",
       h("code", null, "--enable-prompt-tokens-details"), " off, and SGLang with ",
       h("code", null, "--enable-cache-report"), " off, so a silent backend is not one that never hit. Files: ",
       h("code", null, data.dir), "."),

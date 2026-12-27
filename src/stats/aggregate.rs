@@ -1,6 +1,6 @@
 //! Per-model and per-day figures over a range of records.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 
@@ -108,12 +108,13 @@ pub struct Row {
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
     /// Share of prompt tokens read from a cache.
-    /// Read tokens over the prompt tokens of the requests that reported
-    /// caching at all; `None` when none of them did.
+    /// Read tokens over the prompt tokens of the requests whose backend
+    /// reports caching at all; `None` when none of them does.
     pub cache_hit_rate: Option<f64>,
-    /// Requests whose backend said nothing about caching, so they are in no
-    /// hit rate. A backend can cache well and report nothing: vLLM ships
-    /// with prefix caching on and `--enable-prompt-tokens-details` off.
+    /// Requests whose backend said nothing about caching, nor of any cached
+    /// token of that model in the whole report, so they are in no hit rate. A
+    /// backend can cache well and report nothing: vLLM ships with prefix caching
+    /// on and `--enable-prompt-tokens-details` off.
     pub cache_silent: u64,
     /// Output tokens over the time between first content and end, streamed
     /// complete exchanges only.
@@ -175,12 +176,21 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
         .filter(|record| record.outcome != Outcome::AskedToResend)
         .collect();
     let since = range.since(now);
+    let telling: Telling = records
+        .iter()
+        .filter(|record| {
+            record
+                .usage
+                .is_some_and(|usage| usage.cache_read > 0 || usage.cache_creation > 0)
+        })
+        .map(|record| served_by(record))
+        .collect();
     let mut total = Group::new("total", false);
     let mut models: BTreeMap<String, Group> = BTreeMap::new();
     let mut days: BTreeMap<String, Group> = BTreeMap::new();
     let mut fallbacks: BTreeMap<(String, Option<String>), Fallback> = BTreeMap::new();
     for &record in &records {
-        total.add(record);
+        total.add(record, &telling);
         if let Some((requested, model)) = unserved_name(record) {
             let key = (requested.to_owned(), model.map(str::to_owned));
             let fallback = fallbacks.entry(key).or_insert_with(|| Fallback {
@@ -196,7 +206,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
         models
             .entry(model.to_owned())
             .or_insert_with(|| Group::new(model, true))
-            .add(record);
+            .add(record, &telling);
         let day = record
             .ts
             .to_zoned(jiff::tz::TimeZone::UTC)
@@ -204,7 +214,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
             .to_string();
         days.entry(day.clone())
             .or_insert_with(|| Group::new(&day, false))
-            .add(record);
+            .add(record, &telling);
     }
     let starts = buckets(&records, range, since, now);
     let mut models: Vec<Row> = models.into_values().map(Group::finish).collect();
@@ -223,7 +233,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
             Range::Week => "6h",
             Range::Month | Range::All => "1d",
         },
-        series: series(records.iter().copied(), &starts, range),
+        series: series(records.iter().copied(), &starts, range, &telling),
         model_series: models
             .iter()
             .map(|row| {
@@ -232,6 +242,7 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
                     records.iter().copied().filter(|r| model_of(r) == key),
                     &starts,
                     range,
+                    &telling,
                 );
                 (key, rows)
             })
@@ -241,6 +252,15 @@ pub fn aggregate(records: &[StatsRecord], range: Range, now: jiff::Timestamp) ->
         fallbacks,
         days: days.into_values().map(Group::finish).collect(),
     }
+}
+
+/// What serves the models whose cached tokens were reported at least once. Of
+/// these a response whose usage came whole, with its output, and has no cache
+/// count is a miss: LiteLLM leaves out a zero.
+type Telling<'a> = HashSet<(Option<&'a str>, Option<&'a str>)>;
+
+fn served_by(record: &StatsRecord) -> (Option<&str>, Option<&str>) {
+    (record.backend.as_deref(), record.upstream_model.as_deref())
 }
 
 /// The model a record is counted under: the route it took, or `(unrouted)`
@@ -288,6 +308,7 @@ fn series<'a>(
     records: impl Iterator<Item = &'a StatsRecord>,
     starts: &[i64],
     range: Range,
+    telling: &Telling,
 ) -> Vec<Row> {
     let width = range.bucket().as_secs();
     let floor = |at: jiff::Timestamp| at.as_second().div_euclid(width) * width;
@@ -302,7 +323,7 @@ fn series<'a>(
         .collect();
     for record in records {
         if let Some(group) = groups.get_mut(&floor(record.ts)) {
-            group.add(record);
+            group.add(record, telling);
         }
     }
     groups.into_values().map(Group::finish).collect()
@@ -317,8 +338,8 @@ struct Group {
     duration: Vec<u64>,
     generating_ms: u64,
     generated: u64,
-    /// Prompt tokens of the requests that reported caching, which is the
-    /// only denominator a hit rate can honestly use.
+    /// Prompt tokens of the requests whose backend reports caching, which is
+    /// the only denominator a hit rate can honestly use.
     cache_prompt: u64,
 }
 
@@ -338,7 +359,7 @@ impl Group {
         }
     }
 
-    fn add(&mut self, record: &StatsRecord) {
+    fn add(&mut self, record: &StatsRecord, telling: &Telling) {
         let row = &mut self.row;
         row.requests += 1;
         if self.names_backend && row.backend.is_none() {
@@ -364,7 +385,8 @@ impl Group {
             row.cache_creation_tokens = row
                 .cache_creation_tokens
                 .saturating_add(usage.cache_creation);
-            if usage.cache_known() {
+            let missed = usage.output.is_some() && telling.contains(&served_by(record));
+            if usage.cache_known() || missed {
                 self.cache_prompt = self.cache_prompt.saturating_add(usage.prompt());
             } else {
                 row.cache_silent += 1;

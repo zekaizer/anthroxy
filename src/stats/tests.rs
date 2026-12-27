@@ -227,7 +227,7 @@ fn aggregation_by_model_and_day() {
     assert_eq!(fast.output_tokens, 20 * 50);
     assert_eq!(fast.cache_read_tokens, 20 * 80);
     assert_eq!(fast.cache_creation_tokens, 20 * 10);
-    // The disconnected request reported no caching either way, so its five
+    // The disconnected request ended before its counts were whole, so its five
     // prompt tokens are in no hit rate: 1,600 read of the 2,000 that the
     // twenty requests which did report caching sent.
     assert_eq!(fast.cache_silent, 1);
@@ -519,7 +519,7 @@ fn a_hit_rate_counts_only_the_requests_that_reported_caching() {
         cache_creation: 0,
         cache_reported: false,
     });
-    let mut telling = record("2026-09-11T10:01:00Z", Some("fast"));
+    let mut telling = record("2026-09-11T10:01:00Z", Some("other"));
     telling.usage = Some(TokenUsage {
         input: Some(20),
         output: Some(50),
@@ -528,17 +528,30 @@ fn a_hit_rate_counts_only_the_requests_that_reported_caching() {
         cache_reported: true,
     });
     let report = aggregate(
+        &[silent.clone(), telling.clone()],
+        Range::Day,
+        "2026-09-11T12:00:00Z".parse().unwrap(),
+    );
+    assert_eq!(
+        report.total.cache_hit_rate,
+        Some(0.8),
+        "80 of the 100 that were told"
+    );
+    assert_eq!(report.total.cache_silent, 1);
+
+    // LiteLLM leaves a count of zero out, so a backend that reports a hit of a
+    // model and says nothing of the next request tells of a miss.
+    telling.model = silent.model.clone();
+    telling.upstream_model = silent.upstream_model.clone();
+    let report = aggregate(
         &[silent.clone(), telling],
         Range::Day,
         "2026-09-11T12:00:00Z".parse().unwrap(),
     );
-    let row = &report.models[0];
-    assert_eq!(
-        row.cache_hit_rate,
-        Some(0.8),
-        "80 of the 100 that were told"
-    );
-    assert_eq!(row.cache_silent, 1);
+    for row in [&report.total, &report.models[0], &report.days[0]] {
+        assert_eq!(row.cache_hit_rate, Some(0.08), "80 of 1,000: {}", row.key);
+        assert_eq!(row.cache_silent, 0, "{}", row.key);
+    }
 
     // Nothing reported at all: there is no rate to quote, not a rate of zero.
     let report = aggregate(
