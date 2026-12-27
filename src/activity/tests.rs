@@ -195,9 +195,13 @@ fn an_exchange_the_client_is_to_send_another_way_is_no_error() {
 #[test]
 fn router_failures_upstream_errors_and_buffered_bodies() {
     let activity = Activity::new();
+    let hint = Hint {
+        summary: "do this".into(),
+        snippet: None,
+    };
     let exchange = begin(&activity, "rtr_404");
     exchange.requested("ghost", false, None);
-    exchange.unrouted("ghost");
+    exchange.unrouted("ghost", hint.clone());
     exchange.fail(404, "model `ghost` is not served".into());
     let view = activity.find("rtr_404").unwrap();
     assert_eq!(
@@ -208,6 +212,7 @@ fn router_failures_upstream_errors_and_buffered_bodies() {
             Some("model `ghost` is not served")
         )
     );
+    assert_eq!(view.hints, [hint.clone()]);
     assert!(view.duration_ms.is_some());
 
     let exchange = begin(&activity, "rtr_400");
@@ -217,10 +222,6 @@ fn router_failures_upstream_errors_and_buffered_bodies() {
         "{{\"type\":\"error\",\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"bad\"}},\"pad\":\"{}\"}}",
         "x".repeat(ERROR_BODY_BYTES)
     );
-    let hint = Hint {
-        summary: "drop it".into(),
-        snippet: None,
-    };
     exchange.upstream_error(body.as_bytes(), vec![hint.clone()]);
     exchange.finish_body(400, body.as_bytes(), Some("application/json"));
     let view = activity.find("rtr_400").unwrap();
@@ -264,7 +265,13 @@ fn unknown_and_defaulted_names_are_tallied_within_bounds() {
     let activity = Activity::new();
     for _ in 0..3 {
         let exchange = begin(&activity, "rtr_u");
-        exchange.unrouted("ghost");
+        exchange.unrouted(
+            "ghost",
+            Hint {
+                summary: "alias it".into(),
+                snippet: None,
+            },
+        );
         exchange.fail(404, "x".into());
     }
     let exchange = begin(&activity, "rtr_d");

@@ -1,11 +1,14 @@
-//! Configuration hints read out of an upstream error body: the fixes an
-//! operator would otherwise find by reading the message and the README.
+//! Configuration hints read out of an upstream error body or an unknown model
+//! name: the fixes an operator would otherwise find by reading the message and
+//! the README.
 
 use serde::Serialize;
 
 use crate::config::client_env::AUTO_COMPACT_FLOOR;
 use crate::config::{BackendKind, snippet};
 use crate::ir::FailureKind;
+use crate::routing::Route;
+use crate::text::{cut, short};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hint {
@@ -93,6 +96,48 @@ pub fn hints(failure: &UpstreamFailure<'_>) -> Vec<Hint> {
         });
     }
     hints
+}
+
+/// How to have `model`, which none of `routes` serves, served. Which model
+/// takes the name is a guess unless there is only one, so only then is there a
+/// fragment.
+pub fn unknown_model(model: &str, routes: &[Route]) -> Hint {
+    // A name that is blank, or that the message cannot show whole, is not one
+    // to configure.
+    if cut(model, 200) != model || model.trim().is_empty() {
+        return Hint {
+            summary: format!(
+                "`{}` is not a model name to configure; change it in the client",
+                short(model)
+            ),
+            snippet: None,
+        };
+    }
+    let quoted = snippet::string(model);
+    let every = "`routing.default_model` serves every unknown name";
+    match routes {
+        [route] => {
+            let mut aliases = route.aliases.clone();
+            aliases.push(model.to_owned());
+            Hint {
+                summary: format!(
+                    "to have `{}` serve this name, add {quoted} to its `aliases`; {every}",
+                    route.id
+                ),
+                snippet: Some(format!(
+                    "# in the [[models]] entry with id = {}\naliases = {}",
+                    snippet::string(&route.id),
+                    snippet::string_array(&aliases)
+                )),
+            }
+        }
+        _ => Hint {
+            summary: format!(
+                "to have this name served, add {quoted} to `aliases` on the [[models]] entry that should take it; {every}"
+            ),
+            snippet: None,
+        },
+    }
 }
 
 /// Fields a hint names at most; an error body can list any number.

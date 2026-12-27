@@ -171,7 +171,12 @@ async fn handle(
         match state.registry.resolve(&requested_model) {
             Some(resolution) => Routed::Config(resolution),
             None => {
-                note(exchange, |e| e.unrouted(&requested_model));
+                note(exchange, |e| {
+                    e.unrouted(
+                        &requested_model,
+                        hints::unknown_model(&requested_model, state.registry.routes()),
+                    )
+                });
                 return Err(RouterError::unknown_model(
                     &requested_model,
                     &state.registry,

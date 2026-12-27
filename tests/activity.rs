@@ -255,6 +255,64 @@ async fn an_unknown_model_is_tallied_tracked_and_persisted() {
     assert_eq!(records[0].requested_model.as_deref(), Some("ghost"));
 }
 
+/// What the 404 for `model` hints at, with `config` in force.
+async fn unknown_model_hint(config: &str, model: &str) -> (String, Option<String>) {
+    let router = TestRouter::start(config).await;
+    let res = router
+        .post("/v1/messages", &messages_body(model))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+    let view = finished(&router, &request_id(&res)).await;
+    assert_eq!(view.hints.len(), 1, "{view:?}");
+    let hint = view.hints[0].clone();
+    (hint.summary, hint.snippet)
+}
+
+#[tokio::test]
+async fn an_unknown_model_hints_at_the_aliases_of_the_entry_that_can_serve_it() {
+    let several = config_with_backend("http://127.0.0.1:1", "");
+    let (summary, snippet) = unknown_model_hint(&several, "ghost").await;
+    assert!(
+        summary.contains("\"ghost\"") && summary.contains("`aliases`"),
+        "{summary}"
+    );
+    assert!(summary.contains("`routing.default_model`"), "{summary}");
+    assert_eq!(
+        snippet, None,
+        "which of the two models is not the router's guess"
+    );
+
+    let at = several.find("[[models]]\nid = \"smart\"").unwrap();
+    let one = &several[..at];
+    let (summary, snippet) = unknown_model_hint(one, "ghost").await;
+    assert!(summary.contains("`fast`"), "{summary}");
+    let snippet = snippet.expect("one model is the only one it can be");
+    assert_eq!(
+        snippet,
+        "# in the [[models]] entry with id = \"fast\"\naliases = [\"claude-haiku-4-5\", \"ghost\"]"
+    );
+    let applied = one.replace("aliases = [\"claude-haiku-4-5\"]", &snippet);
+    let config = anthroxy::config::Config::parse(&applied, |_| None).expect("the fragment pastes");
+    assert_eq!(config.models[0].aliases, ["claude-haiku-4-5", "ghost"]);
+}
+
+#[tokio::test]
+async fn a_model_name_no_alias_should_hold_gets_no_fragment() {
+    let several = config_with_backend("http://127.0.0.1:1", "");
+    let at = several.find("[[models]]\nid = \"smart\"").unwrap();
+    for name in [
+        "g".repeat(5_000),
+        "ghost\nforged".to_owned(),
+        " ".to_owned(),
+    ] {
+        let (summary, snippet) = unknown_model_hint(&several[..at], &name).await;
+        assert_eq!(snippet, None);
+        assert!(summary.len() < 400 && !summary.contains('\n'), "{summary}");
+    }
+}
+
 #[tokio::test]
 async fn an_upstream_error_keeps_its_body_and_a_drop_fields_hint() {
     let upstream = MockUpstream::start(|_| {

@@ -134,9 +134,11 @@ impl Exchange {
         self.update(|v| v.session = Some(cut(id, 200)));
     }
 
-    /// The request named a model no route serves; tallied.
-    pub fn unrouted(&self, model: &str) {
+    /// The request named a model no route serves; tallied. `hint` is the way
+    /// to have it served.
+    pub fn unrouted(&self, model: &str, hint: Hint) {
         self.activity.names_mut().unknown(model);
+        self.update(|v| v.hints.push(hint));
     }
 
     /// `requested` is what the client named; a [`Match::Default`] is tallied.
