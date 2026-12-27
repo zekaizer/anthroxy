@@ -606,3 +606,18 @@ async fn the_time_to_the_headers_counts_from_the_requests_arrival() {
     }
     panic!("the recording never got its latency");
 }
+
+#[tokio::test]
+async fn a_request_the_router_answers_itself_keeps_both_sizes() {
+    let router = TestRouter::start(&config_with_backend("http://127.0.0.1:1", "")).await;
+    let ghost = messages_body("ghost").to_string();
+    for (sent, status) in [(ghost.as_str(), 404), ("no JSON at all", 400)] {
+        let res = upload_slowly(&router, sent, Duration::ZERO).await;
+        assert_eq!(res.status(), status);
+        let id = request_id(&res);
+        let answer = res.bytes().await.unwrap();
+        let view = finished(&router, &id).await;
+        assert_eq!(view.params.bytes, sent.len() as u64, "{sent}");
+        assert_eq!(view.bytes, answer.len() as u64, "{sent}");
+    }
+}

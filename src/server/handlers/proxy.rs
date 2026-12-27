@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use axum::Extension;
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::response::Response;
 use bytes::Bytes;
@@ -93,23 +93,31 @@ pub async fn serve(
         Ok(response) => response,
         Err(error) => {
             let status = error.status().as_u16();
+            let text = error.to_string();
             // Claude Code sends the turn again without `thread` (ADR-0027).
-            if let RouterError::Refused {
-                code: Some(anthropic::THREAD_UNSUPPORTED),
-                ..
-            } = error
-            {
-                tracing::info!(reason = %error, status, "asked the client to resend without a thread");
+            let resend = matches!(
+                error,
+                RouterError::Refused {
+                    code: Some(anthropic::THREAD_UNSUPPORTED),
+                    ..
+                }
+            );
+            let response = error.into_response(request_id);
+            if let Some(bytes) = response.body().size_hint().exact() {
+                note(&exchange, |e| e.answer_size(bytes));
+            }
+            if resend {
+                tracing::info!(reason = %text, status, "asked the client to resend without a thread");
                 if let Some(exchange) = exchange {
-                    exchange.ask_to_resend(status, error.to_string());
+                    exchange.ask_to_resend(status, text);
                 }
             } else {
-                tracing::warn!(error = %error, status, "request failed in router");
+                tracing::warn!(error = %text, status, "request failed in router");
                 if let Some(exchange) = exchange {
-                    exchange.fail(status, error.to_string());
+                    exchange.fail(status, text);
                 }
             }
-            error.into_response(request_id)
+            response
         }
     }
 }
@@ -131,6 +139,7 @@ async fn handle(
     let body = tokio::time::timeout(body_timeout, read_body(body, state.max_body_bytes))
         .await
         .map_err(|_| RouterError::BodyTimeout(body_timeout))??;
+    note(exchange, |e| e.arrived(body.len()));
 
     let peek = anthropic::peek(&body)?;
     // Read from the client's body, before any rewrite or translation.

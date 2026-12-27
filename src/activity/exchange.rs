@@ -80,6 +80,11 @@ impl Exchange {
         self.started.elapsed().as_millis() as u64
     }
 
+    /// The request's body arrived whole, whatever it holds.
+    pub fn arrived(&self, bytes: usize) {
+        self.update(|v| v.params.bytes = bytes as u64);
+    }
+
     pub fn requested(&self, model: &str, stream: bool, effort: Option<&str>) {
         self.update(|v| {
             v.requested_model = Some(cut(model, 200));
@@ -204,6 +209,11 @@ impl Exchange {
             v.error_body = Some(text);
             v.hints = hints;
         });
+    }
+
+    /// The router's own answer to the client is `bytes` long.
+    pub fn answer_size(&self, bytes: u64) {
+        self.update(|v| v.bytes = bytes);
     }
 
     /// The router answered `status` itself.
