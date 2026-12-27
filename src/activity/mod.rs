@@ -93,6 +93,9 @@ pub struct ExchangeView {
     /// content block of an event stream, `None` when it had none, or the first
     /// byte of any other body.
     pub ttfb_ms: Option<u64>,
+    /// When the newest body bytes were handed to the client. Pings the router
+    /// adds to a quiet stream do not count.
+    pub last_byte_at: Option<jiff::Timestamp>,
     pub duration_ms: Option<u64>,
     pub bytes: u64,
     pub usage: Option<TokenUsage>,
@@ -163,6 +166,7 @@ impl Activity {
                 credential_refreshed: false,
                 latency_ms: None,
                 ttfb_ms: None,
+                last_byte_at: None,
                 duration_ms: None,
                 bytes: 0,
                 usage: None,

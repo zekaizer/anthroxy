@@ -310,7 +310,7 @@ async fn requests_show_what_is_in_flight_and_what_finished() {
     let router = Arc::new(TestRouter::start(&config_with_backend(&upstream.url(), "")).await);
     let mut body = messages_body("fast");
     body["stream"] = json!(true);
-    let res = router.post("/v1/messages", &body).send().await.unwrap();
+    let mut res = router.post("/v1/messages", &body).send().await.unwrap();
     let id = res.headers()["x-request-id"].to_str().unwrap().to_owned();
 
     let requests = api(&router, "/api/requests").await;
@@ -320,6 +320,15 @@ async fn requests_show_what_is_in_flight_and_what_finished() {
     assert_eq!(in_flight[0]["session"], Value::Null);
     assert_eq!(in_flight[0]["outcome"], Value::Null);
     assert!(in_flight[0]["elapsed_ms"].is_u64());
+    let _ = res.chunk().await.unwrap();
+    let requests = api(&router, "/api/requests").await;
+    let last_byte: jiff::Timestamp = requests["in_flight"][0]["last_byte_at"]
+        .as_str()
+        .expect("a chunk came")
+        .parse()
+        .unwrap();
+    let now: jiff::Timestamp = requests["now"].as_str().unwrap().parse().unwrap();
+    assert!(last_byte <= now, "{requests}");
     let _ = res.text().await.unwrap();
 
     let res = router

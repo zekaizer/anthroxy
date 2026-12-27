@@ -198,6 +198,31 @@ async fn a_stream_the_client_leaves_or_that_fails_is_recorded_as_such() {
 }
 
 #[tokio::test]
+async fn a_stream_in_flight_says_when_its_last_bytes_came() {
+    let activity = Activity::new();
+    let exchange = begin(&activity, "rtr_slow");
+    exchange.responded(200, 1, false, Duration::ZERO);
+    let mut tracked = exchange.track(
+        futures_util::stream::iter(vec![
+            Ok(Bytes::from_static(b"data: {}\n\n")),
+            Ok(Bytes::from_static(b"data: {}\n\n")),
+        ])
+        .chain(futures_util::stream::pending()),
+        Some("text/event-stream"),
+    );
+    let last_byte = || activity.in_flight()[0].last_byte_at;
+    assert_eq!(last_byte(), None, "nothing came yet");
+
+    let _ = tracked.next().await;
+    let first = last_byte();
+    assert!(first >= Some(activity.in_flight()[0].received_at));
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let _ = tracked.next().await;
+    assert!(last_byte() > first, "every chunk moves it");
+}
+
+#[tokio::test]
 async fn an_error_event_in_a_200_stream_is_an_error() {
     let activity = Activity::new();
     let exchange = begin(&activity, "rtr_overloaded");

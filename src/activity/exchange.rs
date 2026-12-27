@@ -253,6 +253,7 @@ impl Exchange {
         self.update(|v| {
             v.status = Some(status);
             v.ttfb_ms = answering.then_some(ttfb);
+            v.last_byte_at = Some(jiff::Timestamp::now());
             v.bytes = body.len() as u64;
             v.usage = scan.usage;
             v.stop_reason = scan.stop_reason.as_deref().map(|reason| cut(reason, 40));
@@ -335,6 +336,7 @@ impl<S> Tracked<S> {
                 if scanner.answering() {
                     v.ttfb_ms.get_or_insert(elapsed);
                 }
+                v.last_byte_at = Some(jiff::Timestamp::now());
                 v.bytes += chunk.len() as u64;
             });
         }
