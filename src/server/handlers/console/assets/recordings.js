@@ -204,7 +204,7 @@ function recordings(view, opened) {
           e.session ? sessionMark(e.session, narrowTo) : null,
           // Where the request sits in its turn, which the absolute time of a
           // row among rows of other sessions does not say.
-          turn.starts ? null : [e.session ? " · " : null, `+${fmt.ms(turn.offset)}`])),
+          turn.starts || turn.offset === null ? null : [e.session ? " · " : null, `+${fmt.ms(turn.offset)}`])),
       // The session's rail runs down the cell before this one; this one
       // carries the turn, neutral because a turn classifies rather than
       // judges. The row that opens a turn carries none, so a run of railed
@@ -238,7 +238,7 @@ function recordings(view, opened) {
     const shownNames = new Set(entries.map((e) => e.name));
     const view = new Map(entries.map((e) => {
       const turn = turns.get(e.name);
-      return [e.name, { ...turn, repeatsPrompt: turn.starts || !shownNames.has(turn.head) }];
+      return [e.name, { ...turn, repeatsPrompt: turn.head === e.name || !shownNames.has(turn.head) }];
     }));
     const more = h("button", { type: "button", class: "small", "data-key": "more" });
     const moreLine = h("p", { class: "note" }, more);
@@ -420,26 +420,31 @@ function entryName(e) {
 
 /// Which turn each entry belongs to: `{ starts, head, offset }` by entry
 /// name, where `starts` marks the request that opens the turn, `head` names
-/// that request and `offset` is the time since it.
+/// the turn's oldest entry at hand and `offset` is the time since the turn
+/// opened, null when the request that opened it is not among `entries`.
 ///
 /// A turn opens with a request that carries its own prompt, or with one
 /// Claude Code sent after waking the model with nothing typed. Every request
 /// that answers tool calls while the prompt stays the same carries the turn
-/// on. `answers` is the router's, not read back out of what the row says.
+/// on, whatever else its session sent in between: a title or a sub-agent has
+/// a prompt of its own. `answers` is the router's, not read back out of what
+/// the row says.
 function turnsOf(entries) {
   const turns = new Map();
   const open = new Map();
   // The list is newest first; a turn is read the way it happened.
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    const session = e.session || `entry:${e.name}`;
-    const prompt = e.prompt || null;
+    const key = JSON.stringify([e.session || `entry:${e.name}`, e.prompt]);
     const at = new Date(e.at).getTime();
-    const held = open.get(session);
-    const carries = Boolean(held) && e.answers && prompt === held.prompt;
-    const turn = carries ? held : { at, head: e.name, prompt };
-    if (!carries) open.set(session, turn);
-    turns.set(e.name, { starts: !carries, head: turn.head, offset: at - turn.at });
+    const held = open.get(key);
+    const carries = Boolean(held) && e.answers;
+    // A step that answers nothing at hand belongs to a turn that opened
+    // earlier; without a step the request carries its prompt itself.
+    const starts = !carries && !(e.answers && e.step);
+    const turn = carries ? held : { at: starts ? at : null, head: e.name };
+    if (!carries) open.set(key, turn);
+    turns.set(e.name, { starts, head: turn.head, offset: turn.at === null ? null : at - turn.at });
   }
   return turns;
 }
