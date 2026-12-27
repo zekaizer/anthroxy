@@ -1377,11 +1377,11 @@ function requests(view, selected) {
   };
 
   /// Whether the open request's last read failed for a reason another read
-  /// can mend; one the router no longer holds (404) is not asked for again.
+  /// can mend; one the router no longer holds is not asked for again.
   let detailMissed = false;
   const readDetail = async (id, scroll) => {
     const error = await showRequest(detail, id, scroll);
-    if (id === selected) detailMissed = Boolean(error) && error.status !== 404;
+    if (id === selected) detailMissed = Boolean(error);
   };
 
   // Elapsed times tick in the page; only real changes redraw. A stream in
@@ -1569,13 +1569,25 @@ function turnStep(v) {
 
 async function showRequest(target, id, scroll) {
   return guarded(target, async () => {
-    const v = await api(`/api/requests/${encodeURIComponent(id)}`);
     const close = h("button", { type: "button", class: "small", onclick: () => go("requests") }, "Close");
+    let v;
+    try {
+      v = await api(`/api/requests/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      rerender(target, forgotten(id, close));
+      if (scroll) reveal(target);
+      return;
+    }
     const recording = v.recording
       ? h("button", { type: "button", class: "small", onclick: () => go("recordings", v.recording) }, "Open recording")
       : null;
     const p = v.params;
     rerender(target, panel(`Request ${v.id}`, [recording, close],
+      h("div", { class: "form-row" }, v.status === null ? null : exchangeStatus(v), outcomeBadge(v)),
+      v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
+      v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
+        h("div", { class: "hint" }, hint.summary, hint.snippet ? snippet(hint.snippet) : null))] : null,
       h("h3", null, "Client"),
       h("dl", { class: "facts" },
         fact("Received", `${fmt.time(v.received_at)} from ${v.peer || "–"}${v.source === "console" ? " (console test)" : ""}`),
@@ -1603,14 +1615,22 @@ async function showRequest(target, id, scroll) {
         fact("Tokens", v.usage ? tokenFacts(v.usage) : v.outcome ? "not reported" : "not read yet"),
         // Measured only on streamed answers that complete.
         v.output_tokens_per_second ? fact("Output speed", fmt.rate(v.output_tokens_per_second)) : null,
-        fact("Body", `${fmt.bytes(v.bytes)} sent to the client`),
-        fact("Outcome", outcomeBadge(v))),
-      v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
-      v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
-        h("div", { class: "hint" }, hint.summary, hint.snippet ? snippet(hint.snippet) : null))] : null,
+        fact("Body", `${fmt.bytes(v.bytes)} sent to the client`)),
       v.error_body ? [h("h3", null, "Upstream error body"), h("pre", null, prettyJson(v.error_body))] : null));
     if (scroll) reveal(target);
   });
+}
+
+/// The panel for a request the router no longer holds. Its recording, if one
+/// was made, is on disk and outlives it.
+function forgotten(id, close) {
+  const search = () => {
+    state.recordingsFilter = id;
+    go("recordings");
+  };
+  return panel(`Request ${id}`, [close],
+    h("p", null, "The router no longer holds this request: it keeps the last 200 finished ones, until it restarts."),
+    h("p", null, h("button", { type: "button", class: "link", onclick: search }, "Look for its recording")));
 }
 
 /// Scrolls the page so `target` starts just below the sticky header, unless
