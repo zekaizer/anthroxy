@@ -711,7 +711,7 @@ function requestView(exchange) {
   const links = toolLinks(doc);
   const show = (id) => {
     state.requestSection = id;
-    const needle = state.requestFind.trim().toLowerCase();
+    const needle = lowered(state.requestFind.trim());
     const ctx = { ...links, needle, reveal };
     replace(found, needle
       ? `${sections.reduce((n, s) => n + (s.filters === false ? 0 : matching(s.items, needle).length), 0)} matching item(s)`
@@ -766,7 +766,7 @@ function readRequest(body, dialect) {
     .filter(([key]) => !sectioned.has(key))
     .map(([key, value]) => {
       const item = indexed({ key, value }, { [key]: value });
-      item.find = `${key.toLowerCase()}\n${item.find}`;
+      item.find = `${lowered(key)}\n${item.find}`;
       return item;
     });
   // A message or a tool the client sent as null is still an entry of the
@@ -821,7 +821,13 @@ function findText(value) {
     }
   };
   walk(value);
-  return parts.join("\n").toLowerCase();
+  return lowered(parts.join("\n"));
+}
+
+/// `text` in lower case with every character where it was, so a place in one
+/// is the place in the other: "İ" is the one character that lowercases to two.
+function lowered(text) {
+  return text.replaceAll("İ", "I").toLowerCase();
 }
 
 function omit(object, keys) {
@@ -1026,7 +1032,7 @@ function promptSection(exchange, doc, prompt, ctx) {
     return open && unfolded++ < UNFOLDED_MATCHES;
   };
   return [
-    capBlock(h("div", { class: "prompt text" }, marked(prompt.text, ctx.needle)), prompt.text),
+    capBlock((text) => h("div", { class: "prompt text" }, marked(text, ctx.needle)), prompt.text, ctx.needle),
     h("p", { class: "note" }, `${told.join(", ")}.`),
     messageItem(m, ctx, opens(m, prompt.queued && m.bytes <= OPEN_BYTES)),
     after.map((next) => messageItem(next, ctx, opens(next, next.bytes <= OPEN_BYTES))),
@@ -1098,8 +1104,8 @@ function toolItem(tool, prefix, ctx, open) {
       h("span", { class: "size" }, fmt.bytes(tool.bytes))],
     () => [
       tool.description ? h("div", { class: "text" }, marked(tool.description, ctx.needle)) : null,
-      tool.schema !== undefined ? [h("h4", null, "Input schema"), capPre(JSON.stringify(tool.schema, null, 2), ctx.needle)] : null,
-      tool.extra ? [h("h4", null, "Other fields"), capPre(JSON.stringify(tool.extra, null, 2), ctx.needle)] : null,
+      tool.schema !== undefined ? [h("h4", null, "Input schema"), jsonPre(tool.schema, ctx.needle)] : null,
+      tool.extra ? [h("h4", null, "Other fields"), jsonPre(tool.extra, ctx.needle)] : null,
     ], open);
 }
 
@@ -1335,30 +1341,30 @@ function blockView(b, ctx) {
     case "redacted_thinking":
       return h("div", { class: "block" }, tag("redacted thinking"), cache);
     case "router_label":
-      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag("added by the router"), h("span", { class: "muted" }, b.text)));
+      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag("added by the router"), h("span", { class: "muted" }, marked(b.text, needle))));
     case "tool_use": {
       const result = ctx.reveal ? ctx.results.get(b.id) : undefined;
       return h("div", { class: "block tool-use" },
         h("div", { class: "block-head" }, badge("tool call", "info"), h("strong", { class: "mono" }, marked(b.name || "?", needle)),
-          h("span", { class: "mono muted" }, b.id || ""), cache,
+          h("span", { class: "mono muted" }, marked(b.id, needle)), cache,
           result !== undefined ? h("button", { type: "button", class: "link small", onclick: () => ctx.reveal(result) }, `result in #${result}`) : null),
-        capPre(typeof b.input === "string" ? b.input : JSON.stringify(b.input, null, 2), needle));
+        typeof b.input === "string" ? capPre(b.input, needle) : jsonPre(b.input, needle));
     }
     case "tool_result": {
       const call = ctx.calls.get(b.id);
       return h("div", { class: `block tool-result ${b.isError ? "error" : ""}` },
         h("div", { class: "block-head" }, badge(b.isError ? "tool error" : "tool result", b.isError ? "err" : "ok"),
-          call ? h("strong", { class: "mono" }, call.name) : null, h("span", { class: "mono muted" }, b.id || ""), cache,
+          call ? h("strong", { class: "mono" }, call.name) : null, h("span", { class: "mono muted" }, marked(b.id, needle)), cache,
           call && ctx.reveal ? h("button", { type: "button", class: "link small", onclick: () => ctx.reveal(call.index) }, `call in #${call.index}`) : null),
         b.content.length ? b.content.map((inner) => blockView(inner, ctx)) : h("span", { class: "muted" }, "empty"));
     }
     case "image":
-      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag("image"), cache), imageView(b));
+      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag("image"), cache), imageView(b, needle));
     case "document":
-      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag("document"), b.title || "", cache,
+      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag("document"), marked(b.title, needle), cache,
         h("span", { class: "muted" }, b.source ? `${b.source.media_type || b.source.type || ""}, ${fmt.bytes(byteSize(b.source))}` : "")));
     default:
-      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag(b.type), cache), capPre(JSON.stringify(b.raw, null, 2), needle));
+      return h("div", { class: "block" }, h("div", { class: "block-head" }, tag(b.type), cache), jsonPre(b.raw, needle));
   }
 }
 
@@ -1366,35 +1372,93 @@ function blockView(b, ctx) {
 /// read is otherwise taller than everything after it put together.
 const CAP_LINES = 12;
 const CAP_CHARS = 1200;
+/// Lines and characters an excerpt keeps ahead of what it is about.
+const LEAD_LINES = 3;
+const LEAD_CHARS = 300;
 
 /// `text` as it reads, cut short with a way to see the rest when it is long
 /// enough to bury what follows it.
 function capped(text, needle) {
-  return capBlock(h("div", { class: "text" }, marked(text, needle)), text);
+  return capBlock((shown) => h("div", { class: "text" }, marked(shown, needle)), text, needle);
 }
 
-/// `node` as it is when `text` is short, and clipped with a way to see the
-/// rest when it is not. Nothing here is given a scrollbar of its own: a
-/// scroll inside a scroll takes the wheel away from the page, and leaves the
-/// page's own scrollbar moving a distance that means nothing.
-function capBlock(node, text) {
-  const lines = text.split("\n").length;
-  if (lines <= CAP_LINES && text.length <= CAP_CHARS) return node;
-  const box = h("div", { class: "capped" }, node);
-  const more = h("button", { type: "button", class: "small" },
-    `Show all ${fmt.int(lines)} line(s) · ${fmt.bytes(byteSize(text))}`);
-  const fade = h("div", { class: "fade" }, more);
-  more.addEventListener("click", () => {
-    box.classList.remove("capped");
-    fade.remove();
+/// What `draw` makes of `text` when it is short. A long one is clipped with a
+/// way to see the rest, and one holding `needle` is cut to the lines around
+/// the first hit, since a clip would hide what Find says it found. Nothing
+/// here is given a scrollbar of its own: a scroll inside a scroll takes the
+/// wheel away from the page, and leaves the page's own scrollbar moving a
+/// distance that means nothing.
+///
+/// `rerender` expands again what the reader expanded: the box of a long text
+/// carries `data-cap`, and its button `data-expand` for as long as it is cut.
+function capBlock(draw, text, needle) {
+  const lines = occurrences(text, "\n") + 1;
+  if (lines <= CAP_LINES && text.length <= CAP_CHARS) return draw(text);
+  const lower = needle ? lowered(text) : "";
+  const first = needle ? lower.indexOf(needle) : -1;
+  const all = `Show all ${fmt.int(lines)} line(s) · ${fmt.bytes(byteSize(text))}`;
+  const more = h("button", { type: "button", class: first < 0 ? "small" : "link", "data-expand": "" }, all);
+  if (first < 0) {
+    const fade = h("div", { class: "fade" }, more);
+    const box = h("div", { class: "capped", "data-cap": "" }, draw(text), fade);
+    more.addEventListener("click", () => {
+      box.classList.remove("capped");
+      fade.remove();
+    });
+    return box;
+  }
+  const cut = excerpt(text, first, needle.length);
+  const box = h("div", { "data-cap": "" },
+    h("p", { class: "note" }, `${cut.where}, ${fmt.int(occurrences(lower, needle))} hit(s) in all. `, more),
+    draw(cut.text));
+  const hitTop = () => box.querySelector("mark").getBoundingClientRect().top;
+  more.addEventListener("click", (event) => {
+    const top = hitTop();
+    replace(box, draw(text));
+    // The hit stays where the reader has it. A redraw expanding the box again
+    // keeps the place itself.
+    if (event.isTrusted) window.scrollBy(0, hitTop() - top);
   });
-  box.append(fade);
   return box;
+}
+
+/// The lines of `text` around `at`, at most [`CAP_LINES`] and, since one line
+/// can be megabytes, [`CAP_CHARS`], but always the `length` characters from
+/// `at`: `{ text, where, from }`, where `where` says which lines, and which
+/// characters when a line is cut.
+function excerpt(text, at, length) {
+  const lineStart = (i) => (i > 0 ? text.lastIndexOf("\n", i - 1) + 1 : 0);
+  let from = lineStart(at);
+  for (let n = 0; n < LEAD_LINES && from > 0; n++) from = lineStart(from - 1);
+  from = Math.max(from, at - LEAD_CHARS);
+  let to = from;
+  for (let n = 0; n < CAP_LINES && to < text.length; n++) {
+    const next = text.indexOf("\n", to);
+    to = next < 0 ? text.length : next + 1;
+  }
+  if (to < text.length) to--;
+  to = Math.max(Math.min(to, from + CAP_CHARS), at + length);
+  const first = occurrences(text.slice(0, from), "\n") + 1;
+  const shown = text.slice(from, to);
+  const last = first + occurrences(shown, "\n");
+  const whole = from === lineStart(from) && (to === text.length || text[to] === "\n");
+  const lines = `${first === last ? `Line ${fmt.int(first)}` : `Lines ${fmt.int(first)}–${fmt.int(last)}`} of ${fmt.int(occurrences(text, "\n") + 1)}`;
+  return {
+    text: shown,
+    from,
+    where: whole ? lines : `${lines}, characters ${fmt.int(from + 1)}–${fmt.int(to)} of ${fmt.int(text.length)}`,
+  };
+}
+
+function occurrences(text, part) {
+  let n = 0;
+  for (let i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + part.length)) n++;
+  return n;
 }
 
 /// A `<pre>` that grows with its content rather than scrolling inside itself.
 function capPre(text, needle) {
-  return capBlock(h("pre", null, marked(text, needle)), text);
+  return capBlock((shown) => h("pre", null, marked(shown, needle)), text, needle);
 }
 
 /// Text with each system reminder folded under its first line; a reminder
@@ -1417,7 +1481,7 @@ function textView(text, needle) {
 }
 
 function contains(text, needle) {
-  return Boolean(needle) && text.toLowerCase().includes(needle);
+  return Boolean(needle) && lowered(text).includes(needle);
 }
 
 /// `text` with each case-insensitive occurrence of `needle` in a `<mark>`.
@@ -1427,9 +1491,7 @@ function marked(text, needle) {
   // reads, rather than throwing and taking the whole panel with it.
   if (typeof text !== "string") return text === undefined || text === null ? "" : String(text);
   if (!needle) return text;
-  const lower = text.toLowerCase();
-  // Lowercasing that changes length would misplace the marks.
-  if (lower.length !== text.length) return text;
+  const lower = lowered(text);
   const out = [];
   let at = 0;
   for (let i = lower.indexOf(needle); i >= 0 && out.length < 2 * MARKS; i = lower.indexOf(needle, at)) {
@@ -1441,13 +1503,13 @@ function marked(text, needle) {
   return out;
 }
 
-function imageView(b) {
+function imageView(b, needle) {
   let src = null;
   if (b.source && b.source.type === "base64" && /^image\//.test(b.source.media_type || "")) src = `data:${b.source.media_type};base64,${b.source.data}`;
   else if (typeof b.url === "string" && b.url.startsWith("data:image/")) src = b.url;
   if (src) return h("img", { class: "thumb", src, alt: "image from the request" });
   const where = b.url || (b.source && (b.source.url || b.source.type)) || "";
-  return h("span", { class: "mono muted wrap-anywhere" }, where);
+  return h("span", { class: "mono muted wrap-anywhere" }, marked(where, needle));
 }
 
 // ---------------------------------------------------------------- response
@@ -1809,8 +1871,17 @@ function lazyDetails(props, summary, build, open) {
 function jsonValue(value, needle) {
   const line = JSON.stringify(value);
   if (line === undefined) return "";
-  if (line.length <= 100) return marked(line, needle);
-  return capPre(JSON.stringify(value, null, 2), needle);
+  return line.length <= 100 ? marked(line, inJson(needle)) : jsonPre(value, needle);
+}
+
+function jsonPre(value, needle) {
+  return capPre(JSON.stringify(value, null, 2) ?? "", inJson(needle));
+}
+
+/// The Find text as it reads inside a JSON string: Find searches the values,
+/// where a quote or a backslash is not escaped.
+function inJson(needle) {
+  return JSON.stringify(needle).slice(1, -1);
 }
 
 function firstLine(text) {
