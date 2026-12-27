@@ -24,9 +24,10 @@ content block of an event stream, or to the first byte of any other answer. A
 `message_start`, a ping or a keep-alive comment does not count: LiteLLM and vLLM
 send them while the prompt is still being read. A stream that produced no
 content has none. Output speed is the output tokens over the time from there to
-the end, for a streamed answer that completed. Statistics lines written before
-version 2 (`"v":1`) hold a stream's first byte of any kind, and both are read
-into the same figures until those lines pass `stats.retention`.
+the end, for a streamed answer that completed; an answer that arrives within 100
+ms of its first content has none. Statistics lines written before version 2
+(`"v":1`) hold a stream's first byte of any kind, and both are read into the
+same figures until those lines pass `stats.retention`.
 
 Token counts are what the backend reported, and `–` or "not reported" is a count
 it never gave: a stream cut before its end has a prompt at most, since the

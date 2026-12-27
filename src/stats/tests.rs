@@ -284,7 +284,7 @@ fn token_totals_saturate_instead_of_wrapping() {
 }
 
 #[test]
-fn generation_needs_a_complete_stream_with_time_after_the_first_byte() {
+fn generation_needs_a_complete_stream_with_time_after_the_first_content() {
     let sample = generation(true, true, Some(100), Some(2100), Some(50));
     assert_eq!(
         sample,
@@ -300,6 +300,8 @@ fn generation_needs_a_complete_stream_with_time_after_the_first_byte() {
         (true, true, None, Some(2100), Some(50)),
         (true, true, Some(100), None, Some(50)),
         (true, true, Some(100), Some(100), Some(50)),
+        // An answer handed over in one go.
+        (true, true, Some(100), Some(199), Some(50)),
         (true, true, Some(100), Some(2100), Some(0)),
         (true, true, Some(100), Some(2100), None),
     ] {

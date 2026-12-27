@@ -144,9 +144,13 @@ impl Generation {
     }
 }
 
+/// Less than this between first content and end is an answer handed over in one
+/// go, which says how fast it was sent and not how fast it was generated.
+const MIN_GENERATION_MS: u64 = 100;
+
 /// The sample output speed is measured from. `None` for an exchange that did
-/// not stream to completion, produced no output, or has no time between its
-/// first content and its end: its timing says nothing about generation.
+/// not stream to completion, produced no output, or took less than
+/// [`MIN_GENERATION_MS`] from its first content to its end.
 pub fn generation(
     stream: bool,
     complete: bool,
@@ -158,10 +162,8 @@ pub fn generation(
         return None;
     }
     let (ttfb, duration, tokens) = (ttfb_ms?, duration_ms?, output_tokens?);
-    (duration > ttfb && tokens > 0).then_some(Generation {
-        tokens,
-        millis: duration - ttfb,
-    })
+    let millis = duration.saturating_sub(ttfb);
+    (millis >= MIN_GENERATION_MS && tokens > 0).then_some(Generation { tokens, millis })
 }
 
 /// Figures over `records`, which the caller read for `range` ending `now`. A

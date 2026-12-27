@@ -37,10 +37,10 @@ fn backend(received: &support::mock_upstream::Received) -> Response {
                 {"id": "unconfigured-model"}
             ]}),
         ),
-        // Paced, so the answer takes time after its first byte.
+        // Paced, so the answer takes long enough to have a speed.
         _ if received.json()["stream"] == json!(true) => sse_response(
             SSE.split_inclusive("\n\n").map(str::to_owned).collect(),
-            Duration::from_millis(20),
+            Duration::from_millis(50),
         ),
         _ => json_response(
             200,
