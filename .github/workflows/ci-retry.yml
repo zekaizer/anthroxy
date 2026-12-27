@@ -1,0 +1,50 @@
+name: CI retry
+
+# Runs CI jobs again when GitHub had no runner for them. Such a job ends as
+# `cancelled` without a runner, and fails the run without having tested
+# anything. When a job that did get a runner failed, the run is left as it is.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: jobs without a runner
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run them again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          only_unassigned="$(gh api \
+            "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
+            --jq '[.jobs[] | select(.conclusion != "success")]
+              | length > 0 and all(.conclusion == "cancelled" and .runner_id == 0)')"
+          if [ "$only_unassigned" != true ]; then
+            echo "A job that had a runner did not succeed; leaving run $RUN_ID."
+            exit 0
+          fi
+
+          # A rerun joins the concurrency group of its ref, where it would
+          # cancel the run of a newer commit.
+          newest="$(gh run list --workflow ci.yml --event "$EVENT" \
+            --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')"
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Run $newest is newer; leaving run $RUN_ID."
+            exit 0
+          fi
+
+          gh run rerun "$RUN_ID" --failed
+          echo "::notice::No runner in attempt $ATTEMPT of run $RUN_ID; running it again."
