@@ -332,12 +332,14 @@ async fn handle(
         latency_ms = upstream.latency.as_millis() as u64,
         "upstream responded"
     );
+    // From arrival, like the other times of the entry and the recording.
+    let latency = started.elapsed();
     note(exchange, |e| {
         e.responded(
             status.as_u16(),
             upstream.attempts,
             upstream.credential_refreshed,
-            upstream.latency,
+            latency,
         )
     });
 
@@ -346,7 +348,7 @@ async fn handle(
             status,
             upstream.response.headers(),
             upstream.attempts,
-            upstream.latency.as_millis() as u64,
+            latency.as_millis() as u64,
         );
         recorder
     });

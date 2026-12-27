@@ -12,10 +12,11 @@ use anthroxy::config::BackendKind;
 use anthroxy::stats::StatsRecord;
 use axum::body::Body;
 use axum::response::Response;
+use futures_util::StreamExt;
 use serde_json::json;
 use support::mock_upstream::{echo, json_response};
 use support::openai::{chunk, config_with_openai_backend, sse_response, usage_and_done};
-use support::router::{config_with_backend, messages_body};
+use support::router::{TOKEN, config_with_backend, messages_body};
 use support::{MockUpstream, TestRouter};
 
 const ANTHROPIC_SSE: &str = concat!(
@@ -555,4 +556,53 @@ async fn a_request_that_never_connected_keeps_its_attempts() {
     assert_eq!(view.attempts, Some(3));
     let records = stats_records(&router.stats_dir, 1).await;
     assert_eq!(records[0].attempts, Some(3));
+}
+
+/// Sends `body` in two halves `gap` apart, and reads the whole response.
+async fn upload_slowly(router: &TestRouter, body: &str, gap: Duration) -> reqwest::Response {
+    let (first, second) = body.split_at(body.len() / 2);
+    let halves = [first.to_owned(), second.to_owned()];
+    let halves = futures_util::stream::iter(halves.into_iter().enumerate()).then(
+        move |(i, half)| async move {
+            tokio::time::sleep(gap * i as u32).await;
+            Ok::<_, std::io::Error>(half)
+        },
+    );
+    router
+        .http
+        .post(format!("http://{}/v1/messages", router.addr))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("content-type", "application/json")
+        .body(reqwest::Body::wrap_stream(halves))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_time_to_the_headers_counts_from_the_requests_arrival() {
+    let upstream = MockUpstream::start(echo).await;
+    let dir = tempfile::tempdir().unwrap();
+    let extra = format!("\n[logging]\nbody_dir = \"{}\"\n", dir.path().display());
+    let router = TestRouter::start(&config_with_backend(&upstream.url(), &extra)).await;
+    let body = messages_body("fast").to_string();
+    let res = upload_slowly(&router, &body, Duration::from_millis(200)).await;
+    assert_eq!(res.status(), 200);
+    let view = finished(&router, &request_id(&res)).await;
+    assert!(view.latency_ms >= Some(200), "{view:?}");
+    assert!(view.latency_ms <= view.ttfb_ms, "{view:?}");
+
+    let meta = dir.path().join(view.recording.unwrap()).join("meta.json");
+    for _ in 0..300 {
+        let meta: serde_json::Value = std::fs::read(&meta)
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default();
+        if let Some(latency) = meta["latency_ms"].as_u64() {
+            assert!(latency >= 200, "{meta}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the recording never got its latency");
 }
