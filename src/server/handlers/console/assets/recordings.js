@@ -135,18 +135,18 @@ function recordings(view, opened) {
     return [lead, ...folded];
   };
 
-  /// Requests of one session that ask the same thing within
+  /// Requests one session sent again byte for byte within
   /// [`RETRY_WINDOW_MS`], newest first, as groups of attempts. Another
   /// session's requests in between do not break a group, since sessions
   /// sharing the router interleave.
   const groups = (entries) => {
-    const key = (e) => JSON.stringify([e.session, e.model, e.path, e.messages, e.prompt, e.step]);
+    const key = (e) => JSON.stringify([e.session, e.model, e.path, e.request_sha256]);
     const open = new Map();
     const out = [];
     for (const e of entries) {
       // Without a session there is nothing saying one client sent both, and
-      // two clients asking the same thing are not one request tried again.
-      if (!e.session) {
+      // without a hash nothing saying both are the same request.
+      if (!e.session || !e.request_sha256) {
         out.push([e]);
         continue;
       }
