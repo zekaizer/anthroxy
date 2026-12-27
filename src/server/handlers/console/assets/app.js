@@ -77,28 +77,28 @@ function replace(el, ...children) {
   append(el, children);
 }
 
-/// Replaces `el`'s content, keeping what the reader did to it: which
-/// `<details>` are open, how far tables and code blocks are scrolled, where
-/// the focus is and where on screen the row they were reading sits.
-/// Elements are matched by their panel and their order within it, rows by
-/// their `data-key`.
+/// Replaces `el`'s content without moving or folding what the reader is
+/// looking at: which `<details>` are open, which clipped texts are shown
+/// whole, how far tables and code blocks are scrolled, where the focus is and
+/// where on screen the row or message they were reading sits. Every redraw a
+/// poll causes goes through here. Elements are matched by their panel and
+/// their order within it, rows by their `data-key`.
 function rerender(el, ...children) {
   const saved = new Map();
-  walkViewState(el, (key, node, kind) => {
-    saved.set(key, kind === "open" ? node.open : [node.scrollLeft, node.scrollTop]);
-  });
+  walkViewState(el, (key, node, kind) => { saved.set(key, VIEW_STATE[kind].read(node)); });
   const focus = focusPlace(el);
-  const anchor = anchorRow(el);
+  const place = readingPlace();
+  // Measuring the new content lays it out, and a page shorter for a moment
+  // would have its scroll cut to what is there: what a `<details>` or a chart
+  // fills in follows only later.
+  el.style.minHeight = `${el.offsetHeight}px`;
   replace(el, ...children);
   walkViewState(el, (key, node, kind) => {
-    if (!saved.has(key)) return;
-    const value = saved.get(key);
-    if (kind === "open") node.open = value;
-    else [node.scrollLeft, node.scrollTop] = value;
+    if (saved.has(key)) VIEW_STATE[kind].restore(node, saved.get(key));
   });
   if (focus) restoreFocus(el, focus);
-  const row = anchor && keyed(el, anchor.key);
-  if (row) window.scrollBy(0, row.getBoundingClientRect().top - anchor.top);
+  holdPlace(place);
+  requestAnimationFrame(() => { el.style.minHeight = ""; });
 }
 
 const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
@@ -127,30 +127,94 @@ function restoreFocus(el, { key, index }) {
   node?.focus({ preventScroll: true });
 }
 
-/// The first keyed row on screen, for a reader scrolled down the page: rows a
-/// redraw adds above it would otherwise move it from under the pointer. At
-/// the top of the page the reader sees new rows arrive instead.
-function anchorRow(el) {
+/// What a reader scrolled down the page is looking at: the rows and messages
+/// on screen with where each sits, and the scroll position for when none of
+/// them survives the redraw. Those nearest the line a reader's eyes rest on
+/// come first, and a panel only after everything inside it: rows added at its
+/// top move what it holds. Null at the top of the page, where the reader sees
+/// new rows arrive instead.
+function readingPlace() {
   if (window.scrollY === 0) return null;
-  for (const row of el.querySelectorAll("[data-key]")) {
+  const line = window.innerHeight / 3;
+  const marks = [];
+  for (const node of document.querySelectorAll("#view [data-key], #view [data-message]")) {
     // A hidden row measures at the top of the viewport, wherever it sits.
-    const { top, height } = row.getBoundingClientRect();
-    if (height && top >= 0) return { key: row.dataset.key, top };
+    const { top, bottom, height } = node.getBoundingClientRect();
+    if (!height || bottom <= 0 || top >= window.innerHeight) continue;
+    marks.push({
+      node, top, find: placeSelector(node),
+      outer: node.matches("section.panel"),
+      away: Math.max(top - line, line - bottom, 0),
+    });
   }
-  return null;
+  marks.sort((a, b) => a.outer - b.outer || a.away - b.away);
+  return { marks, y: window.scrollY };
 }
 
+function placeSelector(node) {
+  const name = node.dataset.key === undefined ? "message" : "key";
+  return `#view [data-${name}="${CSS.escape(node.dataset[name])}"]`;
+}
+
+function holdPlace(place) {
+  if (!place) return;
+  for (const { node, top, find } of place.marks) {
+    const now = node.isConnected ? node : document.querySelector(find);
+    if (!now || !now.getBoundingClientRect().height) continue;
+    window.scrollBy(0, now.getBoundingClientRect().top - top);
+    return;
+  }
+  window.scrollTo(0, place.y);
+}
+
+/// What `rerender` carries over, by kind: the elements it is read from, and
+/// how it is read and put back.
+const VIEW_STATE = {
+  // Set open, a `<details>` built on demand has its content only once its
+  // `toggle` listener has run, and what is inside is carried over next.
+  open: {
+    select: "details",
+    read: (node) => node.open,
+    restore: (node, open) => {
+      if (node.open === open) return;
+      node.open = open;
+      node.dispatchEvent(new Event("toggle"));
+    },
+  },
+  whole: {
+    select: "[data-cap]",
+    read: (node) => !node.querySelector("[data-expand]"),
+    restore: (node, whole) => { if (whole) node.querySelector("[data-expand]")?.click(); },
+  },
+  scroll: {
+    select: ".table-wrap, pre",
+    read: (node) => [node.scrollLeft, node.scrollTop],
+    restore: (node, [left, top]) => {
+      if (left || top) [node.scrollLeft, node.scrollTop] = [left, top];
+    },
+  },
+};
+
 function walkViewState(el, visit) {
-  const counts = new Map();
-  const keyOf = (node, kind) => {
-    const section = node.closest("section.panel");
-    const prefix = `${section && el.contains(section) ? section.dataset.key : ""}|${kind}`;
-    const index = counts.get(prefix) || 0;
-    counts.set(prefix, index + 1);
-    return `${prefix}|${index}`;
-  };
-  el.querySelectorAll("details").forEach((node) => visit(keyOf(node, "open"), node, "open"));
-  el.querySelectorAll(".table-wrap, pre").forEach((node) => visit(keyOf(node, "scroll"), node, "scroll"));
+  for (const [kind, { select }] of Object.entries(VIEW_STATE)) {
+    const counts = new Map();
+    // One at a time, not a list read ahead: opening one can add more after it.
+    for (let node = nextMatch(el, null, select); node; node = nextMatch(el, node, select)) {
+      const section = node.closest("section.panel");
+      const prefix = `${section && el.contains(section) ? section.dataset.key : ""}|${kind}`;
+      const index = counts.get(prefix) || 0;
+      counts.set(prefix, index + 1);
+      visit(`${prefix}|${index}`, node, kind);
+    }
+  }
+}
+
+/// The match for `select` after `node` in document order within `el`.
+function nextMatch(el, node, select) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+  if (node) walker.currentNode = node;
+  while (walker.nextNode()) if (walker.currentNode.matches(select)) return walker.currentNode;
+  return null;
 }
 
 /// The router's clock, from the `now` its answers carry.
@@ -623,8 +687,12 @@ function polled(target, load, before = target) {
       await load();
       if (at !== generation) return;
       fresh = serverNow();
-      notice?.remove();
-      notice = null;
+      if (notice) {
+        const place = readingPlace();
+        notice.remove();
+        notice = null;
+        holdPlace(place);
+      }
     } catch (error) {
       if (error instanceof SignedOut || at !== generation) return;
       if (fresh === null) {
@@ -633,7 +701,9 @@ function polled(target, load, before = target) {
       }
       if (!notice) {
         notice = h("div", { class: "banner warn", role: "status" });
+        const place = readingPlace();
         before.parentNode.insertBefore(notice, before);
+        holdPlace(place);
       }
       replace(notice, "Showing the last reading from ", rel(new Date(fresh).toISOString()),
         `. The refresh failed: ${error.message}`);

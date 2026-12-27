@@ -231,6 +231,10 @@ nav.tabs button[aria-selected="true"] { color: var(--text); border-bottom-color:
 nav.tabs button:hover:not(:disabled) { border-color: transparent; border-bottom-color: var(--line-strong); }
 nav.tabs button[aria-selected="true"]:hover { border-bottom-color: var(--accent); }
 
+/* `rerender` holds the reader's place; the browser's own anchoring would move
+   the page a second time. */
+html { overflow-anchor: none; }
+
 main {
   max-width: 1440px;
   margin: 0 auto;

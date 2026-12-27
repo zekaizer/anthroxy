@@ -67,6 +67,14 @@ two sessions share one.
   not a `style` attribute.
 - **Both themes, every time.** A colour added for light mode without its dark
   counterpart is a half-written rule.
+- **A refresh never moves the reader.** A redraw nobody clicked for leaves what
+  is being read where it is on screen, and leaves open what was opened. It goes
+  through `rerender`, never a bare `replace`, with the new content built whole
+  before it is handed over. `rerender` holds the row or message nearest the
+  upper third of the window, so give each a stable `data-key` (`data-message`
+  for a message); a clipped text that can be shown whole is a `data-cap` box
+  whose button carries `data-expand`. Only at the very top of the page do new
+  rows push the old ones down.
 - **`title` is not documentation.** It is for the value a cell had to shorten,
   such as a session id under its number.
 
