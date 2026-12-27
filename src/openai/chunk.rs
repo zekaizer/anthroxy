@@ -95,8 +95,12 @@ impl ChunkDecoder {
             ))]);
         }
         let mut events = Vec::new();
+        let mut usage = usage_event(&root);
         if !self.started {
             self.started = true;
+            // Ahead of `Start`, so that the message opens with its prompt
+            // size where a backend gives it this early.
+            events.extend(usage.take());
             events.push(super::common::start_event(&root));
         }
         if let Some(choice) = first_choice(&root) {
@@ -113,9 +117,7 @@ impl ChunkDecoder {
                 events.push(finish_event(reason));
             }
         }
-        if let Some(usage) = usage_event(&root) {
-            events.push(usage);
-        }
+        events.extend(usage);
         Ok(events)
     }
 

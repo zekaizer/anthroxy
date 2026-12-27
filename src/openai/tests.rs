@@ -445,9 +445,6 @@ fn a_usage_chunk_may_also_carry_a_delta() {
     assert_eq!(
         d.decode(&both.to_string()).unwrap(),
         vec![
-            start(),
-            Event::TextDelta("!".into()),
-            Event::Finish(StopReason::EndTurn),
             Event::Usage(Usage {
                 input_tokens: 1,
                 output_tokens: 2,
@@ -456,7 +453,11 @@ fn a_usage_chunk_may_also_carry_a_delta() {
                 cache_reported: false,
                 thinking_tokens: 0,
             }),
-        ]
+            start(),
+            Event::TextDelta("!".into()),
+            Event::Finish(StopReason::EndTurn),
+        ],
+        "the first chunk's usage comes ahead of the message it opens"
     );
 }
 

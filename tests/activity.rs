@@ -13,7 +13,7 @@ use anthroxy::stats::StatsRecord;
 use axum::body::Body;
 use axum::response::Response;
 use futures_util::StreamExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::mock_upstream::{echo, json_response};
 use support::openai::{chunk, config_with_openai_backend, sse_response, usage_and_done};
 use support::router::{TOKEN, config_with_backend, messages_body};
@@ -378,6 +378,60 @@ async fn an_openai_stream_reports_the_usage_the_client_received() {
         stats_records(&router.stats_dir, 1).await[0].usage,
         view.usage
     );
+}
+
+/// vLLM's `--enable-force-include-usage` puts usage on every chunk.
+#[tokio::test]
+async fn usage_on_the_first_chunk_opens_the_message_and_outlives_a_failed_stream() {
+    for (usage, client, tracked) in [
+        (
+            json!({"prompt_tokens": 18000, "completion_tokens": 0, "total_tokens": 18000,
+                   "prompt_tokens_details": {"cached_tokens": 15000}}),
+            json!({"input_tokens": 3000, "output_tokens": 0,
+                   "cache_read_input_tokens": 15000, "cache_creation_input_tokens": 0}),
+            Some(TokenUsage {
+                input: Some(3000),
+                output: None,
+                cache_read: 15000,
+                cache_creation: 0,
+                cache_reported: true,
+            }),
+        ),
+        (
+            Value::Null,
+            json!({"input_tokens": 0, "output_tokens": 0}),
+            None,
+        ),
+    ] {
+        let upstream = MockUpstream::start(move |_| {
+            let first = json!({"id": "chatcmpl-1", "model": "qwen", "usage": usage,
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}}]});
+            sse_response(
+                vec![
+                    format!("data: {first}\n\n"),
+                    "data: {\"error\":{\"message\":\"gone\"}}\n\n".to_owned(),
+                ],
+                Duration::ZERO,
+            )
+        })
+        .await;
+        let router = TestRouter::start(&config_with_openai_backend(&upstream.url(), "")).await;
+        let mut body = messages_body("qwen");
+        body["stream"] = json!(true);
+        let res = router.post("/v1/messages", &body).send().await.unwrap();
+        let id = request_id(&res);
+        let text = res.text().await.unwrap();
+        let start: Value = text
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .unwrap();
+        assert_eq!(start["type"], "message_start");
+        assert_eq!(start["message"]["usage"], client);
+        let view = finished(&router, &id).await;
+        assert_eq!(view.outcome, Some(Outcome::Error));
+        assert_eq!(view.usage, tracked);
+    }
 }
 
 #[tokio::test]

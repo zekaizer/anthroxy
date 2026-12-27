@@ -113,7 +113,10 @@ backend kind.
    event. So is an answer that did not finish: a stream that began and ends with
    neither a `finish_reason` nor `[DONE]`, or a `finish_reason` of `abort`, which
    vLLM gives for a request its engine gave up. Either ending alone is enough,
-   and any other unknown reason is an `end_turn`.
+   and any other unknown reason is an `end_turn`. The first chunk's `usage` comes
+   ahead of the message it opens, so that `message_start` carries the prompt size
+   where a server sends usage on every chunk (vLLM's
+   `--enable-force-include-usage`); it says zeros otherwise.
 4. `anthropic::StreamEncoder` writes Messages SSE from those events. It owns the
    state machine: block indexes in arrival order, `content_block_start/stop`
    when the kind of content changes, `message_delta` with the stop reason
