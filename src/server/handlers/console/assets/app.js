@@ -354,7 +354,8 @@ function tickOne(el) {
 function tick() {
   // An age tells of the last reading. While none is made, only the header's own
   // goes on.
-  document.querySelectorAll(selecting() ? ".top-meta .tick" : ".tick").forEach(tickOne);
+  const held = holdForSelection();
+  document.querySelectorAll(held ? ".top-meta .tick" : ".tick").forEach(tickOne);
 }
 
 function table(headers, rows, options = {}) {
@@ -872,13 +873,20 @@ function selecting() {
   const selection = document.getSelection();
   const view = document.getElementById("view");
   // A double click beside a text selects a line break alone, which shows
-  // nowhere.
-  return Boolean(view && selection && selection.rangeCount && selection.toString().trim()
+  // nowhere. A selection in a text field is collapsed here and survives a
+  // redraw.
+  return Boolean(view && selection && !selection.isCollapsed && selection.toString().trim()
     && view.contains(selection.getRangeAt(0).commonAncestorContainer));
 }
 
-// What waits for the selection says so where the reading's age stands.
-document.addEventListener("selectionchange", () => header.meta?.classList.toggle("holding", selecting()));
+/// Whether a selection holds the refreshes, said where the reading's age stands.
+/// Also asked every second: a selection its redraw took away fires no event.
+function holdForSelection() {
+  const held = selecting();
+  header.meta?.classList.toggle("holding", held);
+  return held;
+}
+document.addEventListener("selectionchange", holdForSelection);
 
 function clearTimers() {
   state.timers.forEach(clearInterval);
