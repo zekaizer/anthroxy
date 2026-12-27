@@ -1147,6 +1147,43 @@ async fn a_document_answer_to_a_streaming_request_is_still_translated() {
 }
 
 #[tokio::test]
+async fn a_role_only_chunk_leaves_the_first_byte_timeout_running() {
+    let upstream = MockUpstream::start(|_| {
+        let role = futures_util::stream::iter([Ok::<_, std::io::Error>(chunk(
+            json!({"role": "assistant", "content": ""}),
+            None,
+        ))]);
+        let answer = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let mut frames = vec![chunk(json!({"content": "late"}), Some("stop"))];
+            frames.extend(usage_and_done(5, 7));
+            Ok(frames.concat())
+        });
+        Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(role.chain(answer)))
+            .unwrap()
+    })
+    .await;
+    let router = TestRouter::start(&config_with_openai_backend(
+        &upstream.url(),
+        "[upstream]\nstream_first_byte_timeout = \"5s\"\nstream_idle_timeout = \"150ms\"\n",
+    ))
+    .await;
+    let body = router
+        .post("/v1/messages", &claude_code_request(true))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!body.contains("stream_idle_timeout"), "{body}");
+    assert!(body.contains("late"), "{body}");
+}
+
+#[tokio::test]
 async fn body_log_marks_a_client_that_left_before_a_buffered_answer() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = MockUpstream::start(|_| {

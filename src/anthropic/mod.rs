@@ -9,6 +9,7 @@ mod fragments;
 mod images;
 mod message;
 mod models;
+mod opening;
 mod params;
 mod request;
 mod stream;
@@ -26,6 +27,7 @@ pub use error::{
 pub use images::{carries_image, images_refused};
 pub use message::encode as encode_message;
 pub use models::{ModelList, ModelObject, decode_models, encode_model, encode_models};
+pub use opening::precedes_content;
 pub use params::{RequestParams, params};
 pub use request::{PeekError, RequestPeek, peek, rewrite};
 pub use stream::StreamEncoder;

@@ -69,6 +69,11 @@ impl Parser {
         Ok(frames)
     }
 
+    /// Whether the bytes fed so far end inside a frame.
+    pub fn mid_frame(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+
     /// The frames left in the buffer at end of stream: one when the last
     /// frame had data but no terminating blank line, none otherwise.
     pub fn finish(&mut self) -> Result<Vec<Frame>, SseError> {

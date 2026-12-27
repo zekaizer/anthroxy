@@ -1262,45 +1262,140 @@ async fn a_non_stream_body_that_never_arrives_trips_non_stream_timeout() {
     assert!(message.contains("non_stream_timeout"), "{message}");
 }
 
-#[tokio::test]
-async fn a_quiet_stream_after_the_first_chunk_trips_idle_timeout() {
-    let upstream = MockUpstream::start(|_| {
-        let first = futures_util::stream::once(async {
-            Ok::<_, std::io::Error>(bytes::Bytes::from(
-                "event: ping\ndata: {\"type\":\"ping\"}\n\n",
-            ))
+const MESSAGE_START: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"mock\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n";
+const TEXT_BLOCK_START: &str = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+const TEXT_DELTA: &str = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n";
+const PING: &str = "event: ping\ndata: {\"type\": \"ping\"}\n\n";
+const COMMENT: &str = ": keep-alive\n\n";
+
+/// Streams `events` through the router, each after its delay in
+/// milliseconds, then stays silent when `hang` is set. Returns what the
+/// client read, whether the body broke off, and how long it took.
+async fn stream_events(
+    upstream_config: &str,
+    events: &'static [(u64, &'static str)],
+    hang: bool,
+) -> (String, bool, Duration) {
+    let upstream = MockUpstream::start(move |_| {
+        let sent = futures_util::stream::iter(events).then(|(delay, event)| async move {
+            tokio::time::sleep(Duration::from_millis(*delay)).await;
+            Ok::<_, std::io::Error>(bytes::Bytes::from_static(event.as_bytes()))
         });
-        let rest = futures_util::stream::pending::<Result<bytes::Bytes, std::io::Error>>();
+        let body = if hang {
+            Body::from_stream(sent.chain(futures_util::stream::pending()))
+        } else {
+            Body::from_stream(sent)
+        };
         Response::builder()
             .status(200)
             .header("content-type", "text/event-stream")
-            .body(Body::from_stream(first.chain(rest)))
+            .body(body)
             .unwrap()
     })
     .await;
     let router = TestRouter::start(&config_with_backend(
         &upstream.url(),
-        "[upstream]\nstream_idle_timeout = \"150ms\"\n",
+        &format!("[upstream]\n{upstream_config}\n"),
     ))
     .await;
     let mut body = messages_body("fast");
     body["stream"] = Value::Bool(true);
+    let started = Instant::now();
     let res = router.post("/v1/messages", &body).send().await.unwrap();
     assert_eq!(res.status(), 200);
     let mut stream = res.bytes_stream();
-    let first = stream.next().await.unwrap().unwrap();
-    assert!(!first.is_empty());
-    let started = Instant::now();
-    let next = stream.next().await;
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(
-        matches!(next, Some(Err(_)) | None),
-        "idle timeout should end the stream, got {next:?}"
-    );
+    let mut read = String::new();
+    let mut broke = false;
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(chunk) => read.push_str(std::str::from_utf8(&chunk).unwrap()),
+            Err(_) => {
+                broke = true;
+                break;
+            }
+        }
+    }
+    (read, broke, started.elapsed())
+}
+
+#[tokio::test]
+async fn an_opened_stream_waits_for_content_under_the_first_byte_timeout() {
+    let (read, broke, _) = stream_events(
+        "stream_first_byte_timeout = \"5s\"\nstream_idle_timeout = \"150ms\"",
+        &[
+            (0, MESSAGE_START),
+            (0, TEXT_BLOCK_START),
+            (0, PING),
+            (600, TEXT_DELTA),
+        ],
+        false,
+    )
+    .await;
+    assert!(!broke, "cut after: {read}");
+    assert!(read.contains("text_delta"), "{read}");
+}
+
+#[tokio::test]
+async fn an_opened_stream_that_stays_silent_trips_the_first_byte_timeout() {
+    let (read, broke, elapsed) = stream_events(
+        "stream_first_byte_timeout = \"400ms\"\nstream_idle_timeout = \"50ms\"",
+        &[(0, MESSAGE_START)],
+        true,
+    )
+    .await;
+    assert!(broke, "{read}");
+    assert!(elapsed >= Duration::from_millis(400), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn keep_alives_before_content_restart_the_first_byte_timeout() {
+    let (read, broke, elapsed) = stream_events(
+        "stream_first_byte_timeout = \"500ms\"\nstream_idle_timeout = \"50ms\"",
+        &[
+            (0, MESSAGE_START),
+            (250, COMMENT),
+            (250, PING),
+            (250, COMMENT),
+            (250, TEXT_DELTA),
+        ],
+        false,
+    )
+    .await;
+    assert!(!broke, "cut after {elapsed:?}: {read}");
+    assert!(read.contains("text_delta"), "{read}");
+}
+
+#[tokio::test]
+async fn a_stream_silent_after_content_trips_the_idle_timeout() {
+    let (read, broke, elapsed) = stream_events(
+        "stream_first_byte_timeout = \"30s\"\nstream_idle_timeout = \"150ms\"",
+        &[(0, MESSAGE_START), (0, TEXT_BLOCK_START), (0, TEXT_DELTA)],
+        true,
+    )
+    .await;
+    assert!(broke, "{read}");
+    assert!(read.contains("text_delta"), "{read}");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn keep_alives_after_content_restart_the_idle_timeout() {
+    let (read, broke, elapsed) = stream_events(
+        "stream_first_byte_timeout = \"30s\"\nstream_idle_timeout = \"500ms\"",
+        &[
+            (0, MESSAGE_START),
+            (0, TEXT_DELTA),
+            (250, COMMENT),
+            (250, PING),
+            (250, COMMENT),
+            (250, TEXT_DELTA),
+        ],
+        false,
+    )
+    .await;
+    assert!(!broke, "cut after {elapsed:?}: {read}");
+    assert_eq!(read.matches("text_delta").count(), 2, "{read}");
 }
 
 fn passthrough_and_local(url: &str) -> String {

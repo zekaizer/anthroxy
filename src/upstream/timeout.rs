@@ -1,5 +1,7 @@
 //! Per-attempt clocks on an upstream body: one wall clock for a non-stream
-//! response, first-byte then idle for a stream.
+//! response, first-byte then idle for a stream. An event stream is on the
+//! first-byte clock until it carries something the model generated, since a
+//! backend may open it before it has processed the prompt.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -9,7 +11,9 @@ use bytes::Bytes;
 use futures_util::Stream;
 use tokio::time::{Instant, Sleep, sleep_until};
 
-use crate::config::UpstreamConfig;
+use crate::config::{BackendKind, UpstreamConfig};
+use crate::sse::Parser;
+use crate::translate;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timeouts {
@@ -93,15 +97,42 @@ impl std::error::Error for BodyError {
 #[derive(Debug, Clone, Copy)]
 pub struct BodyClock {
     pub stream: bool,
+    /// Whose events the body carries; `None` when it is no event stream, and
+    /// then its first chunk is its first content.
+    pub events: Option<BackendKind>,
     /// Absolute deadline for a non-stream body, or for a stream's first byte.
     pub deadline: Instant,
+    /// Silence allowed after a chunk while no content has arrived, when longer
+    /// than `idle`.
+    pub first_byte: Duration,
+    /// Silence allowed after any other chunk.
     pub idle: Duration,
+}
+
+/// An event stream that has carried no content yet.
+struct Opening {
+    kind: BackendKind,
+    parser: Parser,
+}
+
+impl Opening {
+    /// Whether the stream is still without content after `chunk`. One that
+    /// cannot be parsed counts as having some.
+    fn continues(&mut self, chunk: &[u8]) -> bool {
+        self.parser.feed(chunk).is_ok_and(|frames| {
+            frames
+                .iter()
+                .all(|frame| translate::precedes_content(self.kind, &frame.data))
+        })
+    }
 }
 
 pub struct TimedBody<S> {
     inner: S,
     clock: BodyClock,
     got_first: bool,
+    /// `None` once content has arrived, and for a body without events.
+    opening: Option<Opening>,
     sleep: Option<Pin<Box<Sleep>>>,
 }
 
@@ -111,6 +142,10 @@ impl<S> TimedBody<S> {
             inner,
             clock,
             got_first: false,
+            opening: clock.events.map(|kind| Opening {
+                kind,
+                parser: Parser::new(),
+            }),
             sleep: None,
         }
     }
@@ -118,10 +153,32 @@ impl<S> TimedBody<S> {
     fn waiting(&self) -> TimeoutClock {
         if !self.clock.stream {
             TimeoutClock::NonStream
-        } else if !self.got_first {
+        } else if !self.got_first || self.opened_only() {
             TimeoutClock::StreamFirstByte
         } else {
             TimeoutClock::StreamIdle
+        }
+    }
+
+    /// Whether the backend may still be processing the prompt: the stream has
+    /// carried no content and stands between events. One that stops inside an
+    /// event is broken, and the first-byte clock only ever extends the wait.
+    fn opened_only(&self) -> bool {
+        self.clock.first_byte > self.clock.idle
+            && self
+                .opening
+                .as_ref()
+                .is_some_and(|opening| !opening.parser.mid_frame())
+    }
+
+    /// When the clock in force runs out, for a wait that starts now.
+    fn until(&self) -> Instant {
+        match self.waiting() {
+            TimeoutClock::StreamIdle => Instant::now() + self.clock.idle,
+            TimeoutClock::StreamFirstByte if self.got_first => {
+                Instant::now() + self.clock.first_byte
+            }
+            TimeoutClock::StreamFirstByte | TimeoutClock::NonStream => self.clock.deadline,
         }
     }
 }
@@ -136,6 +193,7 @@ where
         match Pin::new(&mut self.inner).poll_next(cx) {
             Poll::Ready(Some(Ok(chunk))) => {
                 self.got_first = true;
+                self.opening = self.opening.take_if(|opening| opening.continues(&chunk));
                 self.sleep = None;
                 Poll::Ready(Some(Ok(chunk)))
             }
@@ -143,12 +201,7 @@ where
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Pending => {
                 if self.sleep.is_none() {
-                    let until = if self.clock.stream && self.got_first {
-                        Instant::now() + self.clock.idle
-                    } else {
-                        self.clock.deadline
-                    };
-                    self.sleep = Some(Box::pin(sleep_until(until)));
+                    self.sleep = Some(Box::pin(sleep_until(self.until())));
                 }
                 let clock = self.waiting();
                 match self.sleep.as_mut().expect("just set").as_mut().poll(cx) {
@@ -188,6 +241,8 @@ mod tests {
             Rx(rx),
             BodyClock {
                 stream: true,
+                events: None,
+                first_byte: Duration::from_secs(5),
                 deadline: Instant::now() + Duration::from_secs(5),
                 idle: Duration::from_millis(80),
             },
@@ -211,6 +266,8 @@ mod tests {
             Rx(rx),
             BodyClock {
                 stream: false,
+                events: None,
+                first_byte: Duration::from_secs(10),
                 deadline: Instant::now() + Duration::from_millis(80),
                 idle: Duration::from_secs(10),
             },
@@ -218,5 +275,103 @@ mod tests {
         let err = body.next().await.unwrap().unwrap_err();
         assert!(matches!(err, BodyError::TimedOut(TimeoutClock::NonStream)));
         drop(tx);
+    }
+
+    const FIRST_BYTE: Duration = Duration::from_secs(300);
+    const IDLE: Duration = Duration::from_secs(60);
+    const MESSAGE_START: &str = "data: {\"type\":\"message_start\"}\n\n";
+    const TEXT_DELTA: &str = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n";
+    const ROLE: &str = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n";
+
+    /// The silence an event stream is allowed after `chunks`, and the clock
+    /// that ends it. Needs a paused runtime.
+    async fn cut_after(
+        kind: BackendKind,
+        chunks: &[&str],
+        first_byte: Duration,
+        idle: Duration,
+    ) -> (TimeoutClock, Duration) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut body = TimedBody::new(
+            Rx(rx),
+            BodyClock {
+                stream: true,
+                events: Some(kind),
+                deadline: Instant::now() + first_byte,
+                first_byte,
+                idle,
+            },
+        );
+        for chunk in chunks {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            tx.send(Ok(bytes(chunk))).unwrap();
+            assert_eq!(body.next().await.unwrap().unwrap(), bytes(chunk));
+        }
+        let started = Instant::now();
+        let error = body.next().await.unwrap().unwrap_err();
+        let BodyError::TimedOut(clock) = error else {
+            panic!("{error}");
+        };
+        // The timer wheel rounds up to a millisecond.
+        (clock, Duration::from_secs(started.elapsed().as_secs()))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_event_stream_without_content_is_on_the_first_byte_clock() {
+        let (head, tail) = MESSAGE_START.split_at(9);
+        for (kind, chunks) in [
+            (BackendKind::Anthropic, vec![MESSAGE_START]),
+            (BackendKind::Passthrough, vec![MESSAGE_START]),
+            (BackendKind::Anthropic, vec![head, tail]),
+            (BackendKind::Anthropic, vec![": ping\r\n\r\n"]),
+            (BackendKind::OpenAi, vec![": keep-alive\n\n", ROLE]),
+        ] {
+            assert_eq!(
+                cut_after(kind, &chunks, FIRST_BYTE, IDLE).await,
+                (TimeoutClock::StreamFirstByte, FIRST_BYTE),
+                "{chunks:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_event_stream_with_content_or_unreadable_is_on_the_idle_clock() {
+        for (kind, chunks) in [
+            (BackendKind::Anthropic, vec![MESSAGE_START, TEXT_DELTA]),
+            (
+                BackendKind::Anthropic,
+                vec![TEXT_DELTA, "event: ping\ndata: {\"type\":\"ping\"}\n\n"],
+            ),
+            // Stopped inside an event.
+            (
+                BackendKind::Anthropic,
+                vec![MESSAGE_START, &TEXT_DELTA[..40]],
+            ),
+            // Line ends the parser does not split on.
+            (
+                BackendKind::Anthropic,
+                vec!["data: {\"type\":\"message_start\"}\r\r"],
+            ),
+            // A document labelled as events.
+            (BackendKind::Anthropic, vec!["{\"type\":\"message\"}"]),
+            // The other format's events.
+            (BackendKind::OpenAi, vec![TEXT_DELTA]),
+            (BackendKind::Anthropic, vec![ROLE]),
+        ] {
+            assert_eq!(
+                cut_after(kind, &chunks, FIRST_BYTE, IDLE).await,
+                (TimeoutClock::StreamIdle, IDLE),
+                "{chunks:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_opened_stream_is_never_allowed_less_than_the_idle_silence() {
+        let longer = 2 * FIRST_BYTE;
+        assert_eq!(
+            cut_after(BackendKind::Anthropic, &[MESSAGE_START], FIRST_BYTE, longer).await,
+            (TimeoutClock::StreamIdle, longer)
+        );
     }
 }

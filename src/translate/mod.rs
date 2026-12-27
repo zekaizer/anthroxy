@@ -3,6 +3,7 @@
 
 mod catalog;
 mod error;
+mod opening;
 mod request;
 mod response;
 mod stream;
@@ -12,6 +13,7 @@ mod tests;
 
 pub use catalog::{catalog, models};
 pub use error::{Refusal, Reply, ReplyBody, failure, refusal};
+pub use opening::precedes_content;
 pub use request::request;
 pub use response::{document_events, response};
 pub use stream::Translator;

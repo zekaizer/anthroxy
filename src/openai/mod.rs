@@ -5,6 +5,7 @@ mod chunk;
 mod common;
 mod error;
 mod models;
+mod opening;
 mod options;
 mod request;
 mod response;
@@ -16,6 +17,7 @@ pub use chunk::{ChunkDecoder, MAX_CALLS, MAX_PENDING_ARGUMENTS};
 pub use common::ParseError;
 pub use error::decode as decode_error;
 pub use models::decode as decode_models;
+pub use opening::precedes_content;
 pub use options::{
     EncodeOptions, MaxTokensField, SystemPlacement, ToolChoiceDefault, ToolOnlyContent,
 };

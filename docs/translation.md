@@ -104,7 +104,10 @@ backend kind.
    log; the translator sits on top of it, so the log always holds what the
    backend actually sent.
 2. `sse::Parser` cuts bytes into frames. A line split across two chunks is kept
-   until it completes; frames without data are keep-alives.
+   until it completes; frames without data are keep-alives. Below the relay,
+   the upstream timeouts read the same frames until the first one with content:
+   `translate::precedes_content` asks the codec of the backend's kind whether a
+   frame only opens the message.
 3. `openai::ChunkDecoder` turns one frame into IR events: the first chunk opens
    the message, `reasoning_content` is a thinking delta, `content` a text delta,
    each `tool_calls[i]` a tool call start plus argument deltas (servers that

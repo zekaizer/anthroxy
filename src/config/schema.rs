@@ -194,10 +194,11 @@ pub struct UpstreamConfig {
     /// Non-stream: after connect, until the whole response body is finished.
     #[serde(with = "humantime_serde")]
     pub non_stream_timeout: Duration,
-    /// Stream: until the first body byte.
+    /// Stream: silence until the first generated content; what arrives before
+    /// it restarts the wait.
     #[serde(with = "humantime_serde")]
     pub stream_first_byte_timeout: Duration,
-    /// Stream: silence between subsequent body chunks; resets on each chunk.
+    /// Stream: silence after the first content; resets on each chunk.
     #[serde(with = "humantime_serde")]
     pub stream_idle_timeout: Duration,
     /// Additional attempts after a connection failure.
