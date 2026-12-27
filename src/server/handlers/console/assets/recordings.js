@@ -13,9 +13,10 @@ const SUMMARY_FOLD_CHARS = 1024 * 1024;
 const SHOWN_CHARS = 2 * 1024 * 1024;
 /// Messages after the last prompt up to this size start unfolded.
 const OPEN_BYTES = 4 * 1024;
-/// Earlier recordings of the same session a request is compared with, nearest
-/// first.
+/// Earlier recordings of the same session a request is compared with, and how
+/// many of them are taken for asking the same thing.
 const COMPARED = 5;
+const COMPARED_IN_TURN = 3;
 /// Items holding the Find text that start unfolded, per section.
 const UNFOLDED_MATCHES = 10;
 /// Occurrences of the Find text marked in one text.
@@ -502,9 +503,9 @@ async function inspect(target, name, files, neighbors, listed) {
       ? dialectOf(recorded)
       : dialectOf(null, request ? parseJson(request.text) : null);
     const session = exchange.meta && exchange.meta.session;
-    exchange.earlier = session
-      ? listed.filter((e) => e.session === session && e.name < name && e.path === exchange.meta.path).slice(0, COMPARED)
-      : [];
+    const before = session ? listed.filter((e) => e.session === session && e.name < name) : [];
+    exchange.earlier = comparable(exchange.meta, before);
+    exchange.otherFormat = before.filter((e) => e.path && dialectOf(e.path) !== exchange.dialect).length;
 
     const body = h("div");
     const facts = h("div");
@@ -728,7 +729,7 @@ function requestView(exchange) {
     { id: "prompt", label: "Turn", count: prompt ? doc.messages.length - prompt.position : "none", items: prompt ? doc.messages.slice(prompt.position) : [], filters: false, render: (ctx) => promptSection(exchange, doc, prompt, ctx) },
     // Second, not last: where this request stops repeating the one before it
     // is what decides whether the backend read the prompt from its cache.
-    { id: "compare", label: "Cache prefix", count: exchange.earlier.length || "none", items: [], sized: false, filters: false, render: (ctx) => compareSection(exchange, doc, ctx) },
+    { id: "compare", label: "Cache prefix", count: "", items: [], sized: false, filters: false, render: (ctx) => compareSection(exchange, doc, ctx) },
     { id: "messages", label: "Messages", count: doc.messages.length, items: doc.messages, render: (ctx) => messagesSection(doc, matching(doc.messages, ctx.needle), ctx) },
     { id: "system", label: "System", count: doc.system.length, items: doc.system, render: (ctx) => systemSection(doc, matching(doc.system, ctx.needle), ctx) },
     { id: "tools", label: "Tools", count: doc.tools.length, items: doc.tools, render: (ctx) => toolsSection(doc, matching(doc.tools, ctx.needle), ctx) },
@@ -1200,49 +1201,84 @@ function paramsSection(shown, ctx) {
 
 // ---------------------------------------------------------------- compare
 
+/// The entries of `before`, newest first, worth reading to find what the
+/// request `meta` describes repeats, at most [`COMPARED`]. A session holds its
+/// sub-agents' requests too, so the newest are not the ones: what went to the
+/// same model comes first, then what asks the same thing, then what is nearest
+/// in length, since a conversation only grows.
+function comparable(meta, before) {
+  const alike = (e) => e.backend === meta.backend && e.model === meta.model;
+  const away = (e) => {
+    const more = (meta.messages || 0) - (e.messages || 0);
+    return more < 0 ? Infinity : more;
+  };
+  const near = (entries) => [...entries].sort((a, b) => (away(a) === away(b) ? 0 : away(a) - away(b)));
+  const same = before.filter((e) => e.path === meta.path);
+  const turn = near(same.filter((e) => alike(e) && e.prompt && e.prompt === meta.prompt)).slice(0, COMPARED_IN_TURN);
+  const rest = same.filter((e) => !turn.includes(e));
+  return [...turn, ...near(rest.filter(alike)), ...near(rest.filter((e) => !alike(e)))]
+    .slice(0, COMPARED)
+    .sort((a, b) => (a.name < b.name ? 1 : -1));
+}
+
 /// An earlier request of the same session set against this one in the order
 /// a prompt cache reads them: tools, system, messages. The earlier request
-/// that shares the longest prefix is chosen first.
+/// that shares the longest prefix is chosen first, among those a cache could
+/// be shared with when there are any.
 function compareSection(exchange, doc, ctx) {
   const box = h("div");
   if (!exchange.earlier.length) {
-    replace(box, h("p", { class: "note" }, "No earlier recording of this Claude Code session to compare with. Where a request stops repeating the one before it is where the backend stops reading the prompt from its cache."));
+    const format = { anthropic: "Messages", openai: "Chat Completions" };
+    const other = exchange.dialect === "openai" ? "anthropic" : "openai";
+    replace(box, h("p", { class: "note" }, exchange.otherFormat
+      ? `The ${exchange.otherFormat} earlier recording(s) of this Claude Code session are ${format[other]} requests and this is a ${format[exchange.dialect]} one: they went to another backend, which shares no cache with this one.`
+      : "No earlier recording of this Claude Code session to compare with. Where a request stops repeating the one before it is where the backend stops reading the prompt from its cache."));
     return box;
   }
+  const compare = (earlier) => {
+    if (!earlier.length) {
+      replace(box, h("p", { class: "note" }, "The session's earlier recordings could not be read."));
+      return;
+    }
+    // The choice outlives the section, which Find redraws.
+    if (exchange.parsed.compareWith === undefined) {
+      const better = (a, b) => (a.cacheable === b.cacheable ? b.diff.shared > a.diff.shared : b.cacheable);
+      exchange.parsed.compareWith = earlier.indexOf(earlier.reduce((a, b) => (better(a, b) ? b : a)));
+    }
+    const picker = h("select", { "aria-label": "Earlier request" });
+    for (const [i, e] of earlier.entries()) {
+      const option = h("option", { value: String(i) },
+        `${fmt.clock(e.entry.at)}, ${e.entry.messages ?? "?"} message(s), ${e.cacheable ? `shares ${fmt.pct(e.diff.shared / (e.diff.total || 1))}` : "shares no cache"}: ${entryName(e.entry)}`);
+      option.selected = i === exchange.parsed.compareWith;
+      picker.append(option);
+    }
+    const open = h("button", { type: "button", class: "small" }, "Open");
+    const view = h("div");
+    const draw = () => {
+      const chosen = earlier[Number(picker.value)];
+      open.onclick = () => go("recordings", chosen.entry.name);
+      replace(view, diffView(doc, chosen, ctx));
+    };
+    picker.addEventListener("change", () => {
+      exchange.parsed.compareWith = Number(picker.value);
+      draw();
+    });
+    replace(box, h("div", { class: "controls" }, h("label", null, "Against ", picker), open), view);
+    draw();
+  };
   const read = () => {
     replace(box, h("p", { class: "note" }, "Reading the session's earlier requests…"));
     guarded(box, async () => {
-      const earlier = await exchange.parsed.earlier;
-      if (!earlier.length) {
-        replace(box, h("p", { class: "note" }, "The session's earlier recordings could not be read."));
-        return;
-      }
-      // The choice outlives the section, which Find redraws.
-      if (exchange.parsed.compareWith === undefined) {
-        exchange.parsed.compareWith = earlier.indexOf(earlier.reduce((a, b) => (b.diff.shared > a.diff.shared ? b : a)));
-      }
-      const picker = h("select", { "aria-label": "Earlier request" });
-      for (const [i, e] of earlier.entries()) {
-        const option = h("option", { value: String(i) },
-          `${fmt.clock(e.entry.at)}, ${e.entry.messages ?? "?"} message(s), shares ${fmt.pct(e.diff.shared / (e.diff.total || 1))}: ${entryName(e.entry)}`);
-        option.selected = i === exchange.parsed.compareWith;
-        picker.append(option);
-      }
-      const open = h("button", { type: "button", class: "small" }, "Open");
-      const view = h("div");
-      const draw = () => {
-        const chosen = earlier[Number(picker.value)];
-        open.onclick = () => go("recordings", chosen.entry.name);
-        replace(view, diffView(doc, chosen.doc, chosen.diff, ctx));
-      };
-      picker.addEventListener("change", () => {
-        exchange.parsed.compareWith = Number(picker.value);
-        draw();
-      });
-      replace(box, h("div", { class: "controls" }, h("label", null, "Against ", picker), open), view);
-      draw();
+      exchange.parsed.earlier = await exchange.parsed.earlier;
+      compare(exchange.parsed.earlier);
     });
   };
+  // Already read: drawn at once, so a redraw never passes through a page
+  // without it.
+  if (Array.isArray(exchange.parsed.earlier)) {
+    compare(exchange.parsed.earlier);
+    return box;
+  }
   // The only section that reads more files. It says what that costs and waits
   // to be asked, so moving through the sections stays cheap.
   if (exchange.parsed.earlier) {
@@ -1250,7 +1286,7 @@ function compareSection(exchange, doc, ctx) {
     return box;
   }
   replace(box, h("p", { class: "note" },
-    askFirst(`Reads the ${exchange.earlier.length} earlier recording(s) of this session to find where this request stops repeating them.`,
+    askFirst(`Reads the ${exchange.earlier.length} earlier recording(s) of this session nearest to this request to find where it stops repeating them.`,
       "Compare",
       () => {
         exchange.parsed.earlier = earlierRequests(exchange, doc);
@@ -1259,13 +1295,21 @@ function compareSection(exchange, doc, ctx) {
   return box;
 }
 
+/// Each entry read as `{ entry, doc, diff, model, cacheable }`: a recorded
+/// body names the model the backend was asked for, and only the same model on
+/// the same backend can have the prompt in its cache.
 async function earlierRequests(exchange, doc) {
+  const modelOf = (request) => request.params.find((p) => p.key === "model")?.value;
   const read = await Promise.all(exchange.earlier.map(async (entry) => {
     try {
       const file = await recordedFile(entry.name, "request.json");
       if (!file) return null;
       const before = readRequest(JSON.parse(file.text), dialectOf(entry.path));
-      return { entry, doc: before, diff: requestDiff(doc, before) };
+      const model = modelOf(before);
+      return {
+        entry, doc: before, diff: requestDiff(doc, before), model,
+        cacheable: entry.backend === exchange.meta.backend && model === modelOf(doc),
+      };
     } catch (error) {
       if (error instanceof SignedOut) throw error;
       return null;
@@ -1274,10 +1318,17 @@ async function earlierRequests(exchange, doc) {
   return read.filter(Boolean);
 }
 
-/// Where `now` stops repeating `before`. Items compare as JSON without
-/// `cache_control`, which Claude Code moves to the newest message each turn.
+/// `value` as JSON without `cache_control`, which Claude Code moves to the
+/// newest message each turn.
+function comparedJson(value, indent) {
+  return JSON.stringify(value, (name, inner) => (name === "cache_control" ? undefined : inner), indent);
+}
+
+/// Where `now` stops repeating `before`, both read in the order a prompt cache
+/// reads them. `shared` counts the whole tools, system blocks, messages and,
+/// in the first message that differs, content blocks before that place.
 function requestDiff(now, before) {
-  const key = (item) => JSON.stringify(item.source, (name, value) => (name === "cache_control" ? undefined : value));
+  const key = (item) => comparedJson(item.source);
   const sum = (items) => items.reduce((n, item) => n + item.bytes, 0);
   const prefix = (a, b) => {
     let n = 0;
@@ -1287,8 +1338,9 @@ function requestDiff(now, before) {
   const names = (tools) => new Map(tools.map((t) => [t.name, key(t)]));
   const nowTools = names(now.tools);
   const beforeTools = names(before.tools);
+  const toolsKept = prefix(now.tools, before.tools);
   const tools = {
-    same: now.tools.length === before.tools.length && prefix(now.tools, before.tools) === now.tools.length,
+    same: now.tools.length === before.tools.length && toolsKept === now.tools.length,
     added: [...nowTools.keys()].filter((name) => !beforeTools.has(name)),
     removed: [...beforeTools.keys()].filter((name) => !nowTools.has(name)),
     changed: [...nowTools].filter(([name, k]) => beforeTools.has(name) && beforeTools.get(name) !== k).map(([name]) => name),
@@ -1301,23 +1353,70 @@ function requestDiff(now, before) {
     const b = before.params.find((p) => p.key === name);
     return !a || !b || key(a) !== key(b);
   });
-  let shared = 0;
-  let breaks;
+  const at = (nowItems, beforeItems, n, label) => ({ label: label(nowItems[n] || beforeItems[n], n), now: nowItems[n]?.source, before: beforeItems[n]?.source });
+  let shared = sum(now.tools.slice(0, toolsKept));
+  let breaks = null;
   if (!tools.same) {
-    breaks = "the tools";
+    breaks = at(now.tools, before.tools, toolsKept, (_, n) => `tools[${n}]`);
   } else {
-    shared += sum(now.tools) + sum(now.system.slice(0, system));
+    shared += sum(now.system.slice(0, system));
     if (!systemSame) {
-      breaks = system < now.system.length ? now.system[system].label : "the system blocks the earlier request had after them";
+      breaks = at(now.system, before.system, system, (item) => item.label);
     } else {
       shared += sum(now.messages.slice(0, messages));
-      if (messages < before.messages.length) breaks = `message #${messages < now.messages.length ? now.messages[messages].index : before.messages[messages].index}`;
+      // Messages added after the earlier request's last are not a difference.
+      if (messages < before.messages.length) breaks = at(now.messages, before.messages, messages, (item) => `message #${item.index}`);
     }
+  }
+  if (breaks && breaks.now && breaks.before) {
+    const { content } = breaks.now;
+    const earlier = breaks.before.content;
+    if (breaks.now.role === breaks.before.role && Array.isArray(content) && Array.isArray(earlier)) {
+      for (let n = 0; n < content.length && n < earlier.length && comparedJson(content[n]) === comparedJson(earlier[n]); n++) shared += byteSize(content[n]);
+    }
+    breaks.parts = parting(breaks.now, breaks.before, breaks.label);
   }
   return { tools, system, systemSame, messages, params, shared, total: sum(now.tools) + sum(now.system) + sum(now.messages), breaks };
 }
 
-function diffView(now, before, diff, ctx) {
+/// The innermost place where two JSON values that differ part, as `{ path,
+/// now, before }`: a string as it is, anything else as JSON, and undefined on
+/// the side that has nothing there.
+function parting(now, before, path) {
+  const nested = (value) => value !== null && typeof value === "object";
+  if (nested(now) && nested(before) && Array.isArray(now) === Array.isArray(before)) {
+    for (const key of new Set([...Object.keys(now), ...Object.keys(before)])) {
+      if (key === "cache_control" || comparedJson(now[key]) === comparedJson(before[key])) continue;
+      return parting(now[key], before[key], Array.isArray(now) ? `${path}[${key}]` : `${path}.${key}`);
+    }
+  }
+  const text = (value) => (typeof value === "string" ? value : comparedJson(value, 2));
+  return { path, now: text(now), before: text(before) };
+}
+
+/// The lines around where two texts part, the stretch that differs marked.
+function partingView({ path, now, before }) {
+  const both = now !== undefined && before !== undefined;
+  const least = both ? Math.min(now.length, before.length) : 0;
+  let at = 0;
+  while (at < least && now[at] === before[at]) at++;
+  let tail = 0;
+  while (tail < least - at && now[now.length - 1 - tail] === before[before.length - 1 - tail]) tail++;
+  const side = (label, text) => {
+    if (text === undefined) return [h("h4", null, label), h("p", { class: "note" }, "Nothing there.")];
+    const cut = excerpt(text, at, 0);
+    const [from, to] = [at - cut.from, text.length - tail - cut.from];
+    return [h("h4", null, `${label}: ${cut.where}`),
+      h("pre", null, both && to > from
+        ? [cut.text.slice(0, from), h("mark", null, cut.text.slice(from, to)), cut.text.slice(to)]
+        : cut.text)];
+  };
+  return [h("h3", null, "First difference: ", h("span", { class: "mono" }, path)), side("Earlier", before), side("Now", now)];
+}
+
+/// `against` is an earlier request as [`earlierRequests`] reads it.
+function diffView(now, against, ctx) {
+  const { doc: before, diff } = against;
   const changes = (label, list) => (list.length ? `${label} ${list.join(", ")}` : null);
   const toolText = diff.tools.same
     ? badge("same", "ok")
@@ -1336,12 +1435,17 @@ function diffView(now, before, diff, ctx) {
     ` ${repeated}, ${newer.length} new`, dropped ? `, ${dropped} of the earlier request's differ or are gone` : ""];
   return [
     h("dl", { class: "facts" },
-      fact("Shared prefix", [`${fmt.bytes(diff.shared)} of ${fmt.bytes(diff.total)} (${fmt.pct(diff.shared / (diff.total || 1))})`,
-        diff.breaks ? `, first difference in ${diff.breaks}` : ", the earlier request is a prefix of this one"]),
+      fact("Shared prefix", [
+        against.cacheable ? null : [badge("no shared cache", "warn"), " the earlier request went to ",
+          h("span", { class: "mono" }, against.model || "?"), ` on ${against.entry.backend}, and another backend or model shares no cache with this one. Of the text, `],
+        `${fmt.bytes(diff.shared)} of ${fmt.bytes(diff.total)} (${fmt.pct(diff.shared / (diff.total || 1))}) repeats`,
+        diff.breaks ? `, first difference in ${diff.breaks.label}` : ", the earlier request is a prefix of this one",
+        h("div", { class: "sub" }, "Counted in whole tools, system blocks and content blocks. A cache reuses at most what stands before the first difference.")]),
       fact("Tools", toolText),
       fact("System", systemText),
       fact("Messages", messageText),
       fact("Parameters", diff.params.length ? [badge("changed", "warn"), ` ${diff.params.join(", ")}`] : badge("same", "ok"))),
+    diff.breaks && diff.breaks.parts ? partingView(diff.breaks.parts) : null,
     // Only the first difference unfolds: a session's newest request adds a
     // whole turn, and unfolding all of it buries the summary above.
     newer.length ? [h("h3", null, `Messages after the repeated ones (${newer.length})`),
