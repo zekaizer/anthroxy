@@ -72,11 +72,12 @@ networking is set to `mirrored`.
   longer one is counted in full, stored to that point, and marked
   `truncated` in `meta.json`. `outcome` there is `complete`,
   `client_disconnected`, `stopped`, or `upstream_error: <why>` for an exchange
-  that failed: the backend could not be reached, broke off its response, sent
-  an error inside a 200, or sent what the router could not translate. The
-  status and the response stay the backend's own, so a 200 recorded that way
-  may have reached the client as a 502, and an error status the backend sent
-  whole is `complete`.
+  that failed: the backend could not be reached, broke off its response, ended
+  a stream without its end (`message_stop`; on an `openai` backend a
+  `finish_reason` or `[DONE]`), sent an error inside a 200, or sent what the
+  router could not translate. The status and the response stay the backend's
+  own, so a 200 recorded that way may have reached the client as a 502, and an
+  error status the backend sent whole is `complete`.
 - **Console.** The Requests tab has each failure's upstream error body and hints
   without reading the journal; Tools → Probe runs credential commands and model
   lists inside the service process, which is where environment differences show;

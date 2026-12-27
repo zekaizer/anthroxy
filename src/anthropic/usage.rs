@@ -47,6 +47,9 @@ pub struct Scan {
     pub error: Option<String>,
     /// Why the model stopped, as the response said it.
     pub stop_reason: Option<String>,
+    /// An event stream that carried nothing, or began a message without a
+    /// `message_stop` for it.
+    pub unfinished: bool,
 }
 
 /// A document larger than this is not kept for scanning.
@@ -57,6 +60,18 @@ pub struct UsageScanner {
     usage: Option<TokenUsage>,
     error: Option<String>,
     stop_reason: Option<String>,
+    message: Message,
+}
+
+/// How far an event stream got with its message.
+#[derive(PartialEq, Eq)]
+enum Message {
+    /// No event yet.
+    Awaited,
+    /// Begun, without a `message_stop` for it.
+    Open,
+    /// Ended, or the stream carries something else than a message.
+    Over,
 }
 
 enum Body {
@@ -85,6 +100,11 @@ impl UsageScanner {
             usage: None,
             error: None,
             stop_reason: None,
+            message: if events {
+                Message::Awaited
+            } else {
+                Message::Over
+            },
         }
     }
 
@@ -129,22 +149,32 @@ impl UsageScanner {
                     }
                 }
             }
-            Body::Document(None) | Body::Unreadable => {}
+            Body::Document(None) | Body::Unreadable => self.message = Message::Over,
         }
         Scan {
             usage: self.usage,
             error: self.error,
             stop_reason: self.stop_reason,
+            unfinished: self.message != Message::Over,
         }
     }
 
-    /// Only frames that can carry usage, a stop reason or an error are
-    /// parsed.
+    /// Only frames that can carry usage, a stop reason, an error or an end
+    /// of the message are parsed.
     fn frames(&mut self, frames: Vec<Frame>) {
         for frame in frames {
-            if !["\"usage\"", "\"error\"", "\"stop_reason\""]
-                .iter()
-                .any(|key| frame.data.contains(key))
+            if self.message == Message::Awaited {
+                self.message = Message::Over;
+            }
+            if ![
+                "\"message_start\"",
+                "\"message_stop\"",
+                "\"usage\"",
+                "\"error\"",
+                "\"stop_reason\"",
+            ]
+            .iter()
+            .any(|key| frame.data.contains(key))
             {
                 continue;
             }
@@ -152,7 +182,11 @@ impl UsageScanner {
                 continue;
             };
             match event.get("type").and_then(Value::as_str) {
-                Some("message_start") => self.overlay(event.pointer("/message/usage")),
+                Some("message_start") => {
+                    self.message = Message::Open;
+                    self.overlay(event.pointer("/message/usage"));
+                }
+                Some("message_stop") => self.message = Message::Over,
                 Some("message_delta") => {
                     self.overlay(event.get("usage"));
                     self.stopped(event.pointer("/delta/stop_reason"));

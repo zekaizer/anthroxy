@@ -1010,3 +1010,67 @@ async fn an_error_event_is_the_reason_even_when_the_stream_then_breaks_off() {
         records.assert_failed(&format!("{kind:?}"), "too busy");
     }
 }
+
+/// What the client gets stays as it was: an Anthropic stream as it came, an
+/// OpenAI one closed by the translator.
+#[tokio::test]
+async fn every_record_says_a_stream_ended_without_its_end() {
+    let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n";
+    let quoting = format!(
+        "{start}event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"\\\"message_stop\\\"\"}}}}\n\n"
+    );
+    let hi = chunk(json!({"role": "assistant", "content": "hi"}), None);
+    for (case, kind, sent, last) in [
+        ("message left open", BackendKind::Anthropic, start, start),
+        (
+            "its end only quoted",
+            BackendKind::Anthropic,
+            &quoting,
+            &quoting,
+        ),
+        ("nothing sent", BackendKind::Anthropic, "", ""),
+        (
+            "openai",
+            BackendKind::OpenAi,
+            &hi,
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ),
+    ] {
+        let text = sent.to_owned();
+        let records = records_of(
+            kind,
+            true,
+            move |_| answer(SSE, &text),
+            async |res: reqwest::Response| {
+                let got = res.text().await.expect("the body still ends cleanly");
+                assert!(got.ends_with(last), "{case}: {got}");
+            },
+        )
+        .await;
+        records.assert_failed(case, "the backend ended the stream early");
+    }
+}
+
+#[tokio::test]
+async fn a_stream_with_either_openai_ending_is_complete() {
+    let hi = chunk(json!({"role": "assistant", "content": "hi"}), None);
+    let reason = chunk(json!({}), Some("stop"));
+    for sent in [
+        format!("{hi}{reason}"),
+        format!("{hi}data: [DONE]\n\n"),
+        // The last event is read only once the body ends.
+        format!("{hi}{}", reason.trim_end()),
+    ] {
+        let text = sent.clone();
+        let records = records_of(
+            BackendKind::OpenAi,
+            true,
+            move |_| answer(SSE, &text),
+            read_whole,
+        )
+        .await;
+        assert_eq!(records.view.outcome, Some(Outcome::Complete), "{sent}");
+        assert_eq!(records.stats.outcome, Outcome::Complete, "{sent}");
+        assert_eq!(records.meta["outcome"], "complete", "{sent}");
+    }
+}

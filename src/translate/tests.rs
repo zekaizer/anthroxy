@@ -17,7 +17,7 @@ fn chunk(delta: Value, finish: Option<&str>) -> String {
 async fn translate(chunks: Vec<Result<&'static str, std::io::Error>>) -> String {
     let inner = futures_util::stream::iter(chunks.into_iter().map(|c| c.map(Bytes::from)));
     let mut out = String::new();
-    let mut translator = Translator::new(inner, "fallback", "mock");
+    let mut translator = Translator::new(inner, "fallback", "mock", Default::default());
     while let Some(item) = translator.next().await {
         out.push_str(std::str::from_utf8(&item.unwrap()).unwrap());
     }
@@ -392,7 +392,7 @@ async fn a_transport_error_ends_the_stream_at_once() {
         Err(std::io::Error::other("reset")),
         Err(std::io::Error::other("still broken")),
     ]);
-    let mut translator = Translator::new(inner, "m", "mock");
+    let mut translator = Translator::new(inner, "m", "mock", Default::default());
     let mut items = 0;
     let mut out = String::new();
     while let Some(item) = translator.next().await {
