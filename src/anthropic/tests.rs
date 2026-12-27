@@ -1,5 +1,5 @@
 use super::*;
-use crate::anthropic::summary::{NOTICES, WAKING};
+use crate::anthropic::summary::{HINTS, NOTICES, WAKING};
 use crate::body_field::BodyField;
 use crate::ir::{Failure, FailureKind, Overflow};
 use http::StatusCode;
@@ -1088,10 +1088,11 @@ fn summary_reads_past_messages_and_blocks_it_cannot_make_sense_of() {
 }
 
 /// The console reads the same notices out of a body the router never parsed
-/// for it — a recording whose `meta.json` is gone — so it carries its own copy
-/// of both tables. A copy kept by hand drifts; this is what holds it.
+/// for it — a recording whose `meta.json` is gone — and names a call by the
+/// same input fields, so it carries its own copy of the tables. A copy kept
+/// by hand drifts; this is what holds it.
 #[test]
-fn the_console_carries_the_same_notice_tables() {
+fn the_console_carries_the_same_tables() {
     const SCRIPT: &str = include_str!("../server/handlers/console/assets/recordings.js");
 
     let expected: Vec<&str> = NOTICES
@@ -1107,6 +1108,11 @@ fn the_console_carries_the_same_notice_tables() {
         js_strings(SCRIPT, "const WAKING = ["),
         WAKING,
         "recordings.js WAKING differs from the router's"
+    );
+    assert_eq!(
+        js_strings(SCRIPT, "const HINTS = ["),
+        HINTS,
+        "recordings.js HINTS differs from the router's"
     );
 }
 

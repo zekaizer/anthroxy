@@ -613,7 +613,7 @@ details.item.group { border: none; }
 details.item.group > summary { padding-left: 0; }
 details.item.group > .item-body { padding: 0; }
 details.item.reminder, details.item.notice, details.item.thinking { background: var(--bg); }
-details.message.flash { outline: 2px solid var(--accent); }
+.flash { outline: 2px solid var(--accent); }
 mark { background: var(--warn-soft); color: inherit; outline: 1px solid var(--warn); border-radius: 2px; }
 summary .kinds { white-space: nowrap; font-size: var(--text-xs); color: var(--muted); }
 summary .preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }

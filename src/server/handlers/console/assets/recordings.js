@@ -65,6 +65,21 @@ const WAKING = [
   "agent message",
   "continue",
 ];
+/// Input fields that say what a call did, in order of preference, and how
+/// much of one is kept: the router names a call by the same.
+const HINTS = [
+  "description",
+  "file_path",
+  "notebook_path",
+  "path",
+  "pattern",
+  "url",
+  "query",
+  "command",
+  "skill",
+];
+const HINT_CHARS = 60;
+
 const utf8 = new TextEncoder();
 
 // ---------------------------------------------------------------- list
@@ -727,17 +742,25 @@ function requestView(exchange) {
     }));
     replace(content, sections.find((s) => s.id === id).render(ctx));
   };
-  const reveal = (index) => {
-    let target = content.querySelector(`[data-message="${index}"]`);
-    if (!target) {
+  /// Opens message `index` and goes to it, or to the block in it that
+  /// `selector` names.
+  const reveal = (index, selector) => {
+    const shownMessage = () => content.querySelector(`[data-message="${index}"]`);
+    if (!shownMessage()) {
       state.requestFind = "";
       find.value = "";
       show("messages");
-      target = content.querySelector(`[data-message="${index}"]`);
     }
-    if (!target) return;
-    target.open = true;
+    const message = shownMessage();
+    if (!message) return;
+    message.open = true;
+    // The browser says so only after this runs, and what the body holds has
+    // to be there to be gone to.
+    message.dispatchEvent(new Event("toggle"));
+    const target = (selector && message.querySelector(selector)) || message;
     target.scrollIntoView({ block: "start", behavior: "smooth" });
+    // The way back from a block, and the message's own line otherwise.
+    target.querySelector("summary, button")?.focus({ preventScroll: true });
     target.classList.add("flash");
     setTimeout(() => target.classList.remove("flash"), 1500);
   };
@@ -1004,11 +1027,27 @@ function toolLinks(doc) {
   const results = new Map();
   for (const m of doc.messages) {
     for (const b of m.blocks) {
-      if (b.kind === "tool_use" && b.id) calls.set(b.id, { index: m.index, name: b.name });
+      if (b.kind === "tool_use" && b.id) calls.set(b.id, { index: m.index, name: b.name, hint: callHint(b.input) });
       if (b.kind === "tool_result" && b.id) results.set(b.id, m.index);
     }
   }
   return { calls, results };
+}
+
+/// What a call's input says it did, as the router's list words it: the first
+/// line of the first hint field that holds text, cut, a path to its last
+/// segment.
+function callHint(input) {
+  for (const field of HINTS) {
+    const value = input && input[field];
+    const line = typeof value === "string" && value.split("\n").find((l) => l.trim());
+    if (!line) continue;
+    const said = field.endsWith("path") ? line.trim().replace(/[/\\]+$/, "").split(/[/\\]/).pop() : line;
+    const text = said.trim().replace(/\s+/g, " ");
+    const chars = [...text.slice(0, 2 * HINT_CHARS + 2)];
+    return chars.length > HINT_CHARS ? `${chars.slice(0, HINT_CHARS).join("")}…` : text;
+  }
+  return "";
 }
 
 function promptSection(exchange, doc, prompt, ctx) {
@@ -1319,8 +1358,8 @@ function messagePreview(blocks) {
 }
 
 /// A block rendering context carries `calls` and `results` from toolLinks,
-/// the `reveal(index)` that opens a message, and the Find `needle` to mark;
-/// this one has none of them.
+/// the `reveal(index, selector)` that opens a message, and the Find `needle`
+/// to mark; this one has none of them.
 const NO_CONTEXT = { calls: new Map(), results: new Map(), reveal: null, needle: "" };
 
 function blockView(b, ctx) {
@@ -1344,18 +1383,18 @@ function blockView(b, ctx) {
       return h("div", { class: "block" }, h("div", { class: "block-head" }, tag("added by the router"), h("span", { class: "muted" }, marked(b.text, needle))));
     case "tool_use": {
       const result = ctx.reveal ? ctx.results.get(b.id) : undefined;
-      return h("div", { class: "block tool-use" },
+      return h("div", { class: "block tool-use", "data-call": b.id },
         h("div", { class: "block-head" }, badge("tool call", "info"), h("strong", { class: "mono" }, marked(b.name || "?", needle)),
           h("span", { class: "mono muted" }, marked(b.id, needle)), cache,
-          result !== undefined ? h("button", { type: "button", class: "link small", onclick: () => ctx.reveal(result) }, `result in #${result}`) : null),
+          result !== undefined ? h("button", { type: "button", class: "link small", onclick: () => ctx.reveal(result, `[data-result="${CSS.escape(b.id)}"]`) }, `result in #${result}`) : null),
         inputView(b.input, needle));
     }
     case "tool_result": {
       const call = ctx.calls.get(b.id);
-      return h("div", { class: `block tool-result ${b.isError ? "error" : ""}` },
+      return h("div", { class: `block tool-result ${b.isError ? "error" : ""}`, "data-result": b.id },
         h("div", { class: "block-head" }, badge(b.isError ? "tool error" : "tool result", b.isError ? "err" : "ok"),
-          call ? h("strong", { class: "mono" }, call.name) : null, h("span", { class: "mono muted" }, marked(b.id, needle)), cache,
-          call && ctx.reveal ? h("button", { type: "button", class: "link small", onclick: () => ctx.reveal(call.index) }, `call in #${call.index}`) : null),
+          call ? h("strong", { class: "mono" }, call.name) : null, call && call.hint ? h("span", { class: "mono" }, call.hint) : null, h("span", { class: "mono muted" }, marked(b.id, needle)), cache,
+          call && ctx.reveal ? h("button", { type: "button", class: "link small", onclick: () => ctx.reveal(call.index, `[data-call="${CSS.escape(b.id)}"]`) }, `call in #${call.index}`) : null),
         b.content.length ? b.content.map((inner) => blockView(inner, ctx)) : h("span", { class: "muted" }, "empty"));
     }
     case "image":

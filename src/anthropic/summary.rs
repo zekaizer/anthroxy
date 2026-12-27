@@ -46,8 +46,8 @@ const INTERRUPTED: [&str; 2] = [
 
 /// How user text Claude Code writes itself begins, and what it is. Matched at
 /// the start of the text only, so the user's own words that mention one stay
-/// text. The console has the same table; `notice_tables_match` holds the two
-/// together.
+/// text. The console has the same table;
+/// `the_console_carries_the_same_tables` holds the two together.
 pub(crate) const NOTICES: [(&str, &str); 17] = [
     ("<local-command-caveat>", "command output"),
     ("<local-command-stdout>", "command output"),
@@ -334,8 +334,8 @@ const NAMED_RESULTS: usize = 3;
 /// Characters of a call's hint kept before the ellipsis.
 const HINT_CHARS: usize = 60;
 /// Input fields that say what a call did, in order of preference. A path
-/// is cut to its last segment.
-const HINTS: [&str; 9] = [
+/// is cut to its last segment. The console has the same table.
+pub(crate) const HINTS: [&str; 9] = [
     "description",
     "file_path",
     "notebook_path",
