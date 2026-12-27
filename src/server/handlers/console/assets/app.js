@@ -40,6 +40,8 @@ const state = {
   /// its place there, null for a list that was not scrolled.
   requestsList: { shown: LIST_PAGE, newest: null, place: null },
   recordingsFilter: keptView.recordingsFilter || "",
+  /// Rows the Recordings list draws.
+  recordingsShown: keptView.recordingsShown || LIST_PAGE,
   recordingPart: "request",
   recordingView: "sections",
   requestSection: "prompt",
@@ -65,14 +67,16 @@ function readKeptView() {
   }
 }
 
-/// Keeps the filters, and the number and hue each session was given, for a
-/// reload of this tab: "s3" has to go on meaning the same session.
+/// Keeps the filters, how much of Recordings is drawn, and the number and hue
+/// each session was given, for a reload of this tab: "s3" has to go on meaning
+/// the same session.
 function keepView() {
   try {
     sessionStorage.setItem(VIEW_KEY, JSON.stringify({
       requestsFilter: state.requestsFilter,
       errorsOnly: state.errorsOnly,
       recordingsFilter: state.recordingsFilter,
+      recordingsShown: state.recordingsShown,
       sessionNumbers: [...sessionNumbers],
       sessionHues: [...sessionHues],
     }));

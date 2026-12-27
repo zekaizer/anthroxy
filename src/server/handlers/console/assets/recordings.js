@@ -87,57 +87,17 @@ const utf8 = new TextEncoder();
 
 // ---------------------------------------------------------------- list
 
-/// Where the list's filter and length are kept for a reload of the page.
-const LIST_KEY = "anthroxy.recordings";
-
-function keptList() {
-  try {
-    return JSON.parse(sessionStorage.getItem(LIST_KEY)) || {};
-  } catch {
-    return {};
-  }
-}
-
-function keepList(kept) {
-  try {
-    sessionStorage.setItem(LIST_KEY, JSON.stringify(kept));
-  } catch {
-    // Storage can be off; the list then starts over on a reload.
-  }
-}
-
-/// The session drawn as `s3`, for the text "s3"; null for any other text.
-function sessionCalled(text) {
-  const called = /^s(\d+)$/.exec(text);
-  if (!called) return null;
-  for (const [id, number] of sessionNumbers) if (number === Number(called[1])) return id;
-  return null;
-}
-
-/// Whether a record matches the filter `needle`, lower-cased: three digits
-/// are a status and nothing else, `s3` the session drawn so, and anything
-/// else is looked for in `fields`.
-function recordingMatches(needle, fields, status, session) {
-  if (!needle) return true;
-  if (/^\d{3}$/.test(needle)) return String(status) === needle;
-  const called = sessionCalled(needle);
-  if (called) return session === called;
-  return fields.some((field) => field && field.toLowerCase().includes(needle));
-}
-
 /// Returns the function that opens entry `name`, or closes the open one for
 /// null.
 function recordings(view, opened) {
-  const stored = keptList();
-  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, session, model, backend, id, status, outcome", value: state.recordingsFilter || stored.filter || "" });
-  state.recordingsFilter = filter.value;
+  const filter = h("input", { type: "text", placeholder: "Filter by prompt, tool, session, model, backend, id, status, outcome", value: state.recordingsFilter });
   const list = h("div");
   const inspector = h("div", { class: "inspector" });
   const refresh = h("button", { type: "button" }, "Refresh");
   const removeAll = h("button", { type: "button", class: "danger", disabled: true }, "Delete all");
   let data = null;
   /// Groups of attempts drawn at most.
-  let limit = stored.limit ?? LIST_PAGE;
+  let limit = state.recordingsShown;
   const rows = new Map();
   /// Members of the groups whose earlier attempts are drawn.
   const unfolded = new Set();
@@ -150,8 +110,8 @@ function recordings(view, opened) {
 
   const shown = () => {
     const needle = state.recordingsFilter.trim().toLowerCase();
-    return data.entries.filter((e) => recordingMatches(needle, [e.name, e.prompt, e.step, e.session, e.model, e.upstream_model, e.backend, e.path,
-      e.stream === false ? WHOLE : null, recordedLabel(e)[0], upstreamReason(e) && e.outcome], e.status, e.session));
+    return data.entries.filter((e) => matchesFilter(needle, e, [e.name, e.prompt, e.step, e.model, e.upstream_model, e.backend, e.path,
+      e.stream === false ? WHOLE : null, recordedLabel(e)[0], upstreamReason(e) && e.outcome]));
   };
 
   /// Entries newest first as groups of attempts: a request Claude Code sent
@@ -342,7 +302,7 @@ function recordings(view, opened) {
     }
     const drawn = grouped.slice(0, limit);
     leads = drawn.map((group) => group[0].name);
-    keepList({ filter: sessionCalled(needle.toLowerCase()) ?? filter.value, limit });
+    state.recordingsShown = limit;
     const hidden = grouped.length - drawn.length;
     // The rows can be fewer than the recordings twice over, so both say so.
     const folded = entries.length - grouped.length;
