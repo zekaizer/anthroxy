@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::text::one_line;
+
 /// A request as the recordings and requests lists name it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RequestSummary {
@@ -99,9 +101,9 @@ pub fn summarize(body: &[u8]) -> RequestSummary {
     };
     RequestSummary {
         messages: body.messages.len(),
-        prompt: turn_prompt(&body.messages).map(|text| one_line(&text)),
+        prompt: turn_prompt(&body.messages).map(|text| one_line(&text, PROMPT_CHARS)),
         answers: answers(&body.messages),
-        step: step(&body.messages).map(|text| one_line(&text)),
+        step: step(&body.messages).map(|text| one_line(&text, PROMPT_CHARS)),
     }
 }
 
@@ -419,30 +421,9 @@ fn hint(input: Option<&Value>) -> Option<String> {
     } else {
         text
     };
-    let text = one_line(text);
+    let text = one_line(text, PROMPT_CHARS);
     Some(match text.char_indices().nth(HINT_CHARS) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text,
     })
-}
-
-fn one_line(text: &str) -> String {
-    let mut line = String::new();
-    // A pasted prompt can be megabytes; only the words before the cut are
-    // ever built.
-    for word in text.split_whitespace() {
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-        if line.chars().count() > PROMPT_CHARS {
-            let cut = line.char_indices().nth(PROMPT_CHARS).map(|(at, _)| at);
-            if let Some(cut) = cut {
-                line.truncate(cut);
-                line.push('…');
-                return line;
-            }
-        }
-    }
-    line
 }
