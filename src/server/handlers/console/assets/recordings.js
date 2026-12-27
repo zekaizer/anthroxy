@@ -1723,7 +1723,8 @@ function responseView(exchange) {
   // An error document carries nothing else worth a line.
   const bare = folded.error && !folded.blocks.length && !folded.stop;
   return [
-    folded.error ? banner(`${folded.error.type || "error"}: ${folded.error.message || JSON.stringify(folded.error)}`) : null,
+    // Its own lines: a backend's error can be a traceback.
+    folded.error ? banner(h("div", { class: "text" }, `${folded.error.type || "error"}: ${folded.error.message || JSON.stringify(folded.error)}`)) : null,
     bare ? null : h("dl", { class: "facts" },
       folded.counted ? null : fact("Stop reason", folded.stop ? h("span", { class: "mono" }, folded.stop) : h("span", { class: "muted" }, "none")),
       folded.usage ? fact("Usage", usageText(folded.usage)) : null,
