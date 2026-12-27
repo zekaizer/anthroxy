@@ -1526,7 +1526,10 @@ function foldAnthropicStream(frames) {
     out.events.set(d.type, (out.events.get(d.type) || 0) + 1);
     if (d.type === "message_start" && d.message) {
       out.model = d.message.model || null;
-      out.usage = { ...(d.message.usage || {}) };
+      // As the router reads it: the output count here is a placeholder, and
+      // so is a prompt of 0 tokens.
+      const { output_tokens: _, ...prompt } = d.message.usage || {};
+      out.usage = Object.values(prompt).some((count) => count > 0) ? prompt : null;
     } else if (d.type === "content_block_start") {
       open.set(blockKey(d.index), { ...d.content_block, partial: "" });
     } else if (d.type === "content_block_delta" && open.has(blockKey(d.index))) {
@@ -1542,7 +1545,9 @@ function foldAnthropicStream(frames) {
       open.delete(blockKey(d.index));
     } else if (d.type === "message_delta") {
       if (d.delta && d.delta.stop_reason) out.stop = d.delta.stop_reason;
-      if (d.usage) out.usage = { ...(out.usage || {}), ...d.usage };
+      // A null count leaves the one before it standing.
+      const said = Object.entries(d.usage || {}).filter(([, count]) => count !== null);
+      if (said.length) out.usage = { ...out.usage, ...Object.fromEntries(said) };
     } else if (d.type === "error") {
       out.error = d.error || d;
     }
