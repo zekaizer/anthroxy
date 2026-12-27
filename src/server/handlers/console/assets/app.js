@@ -1288,24 +1288,26 @@ function requests(view, selected) {
     // row is a third of the first screen spent saying so.
     rerender(inFlight, running.length
       ? table(
-        ["Started", "Model", "Backend / upstream", "Status", "Elapsed", "First byte", ["Bytes", "num"]],
+        ["Started", ["Elapsed", "num"], ["Last byte", "num"], "Status", "Model", ["First byte", "num"], ["Bytes", "num"]],
         running.map((v, i) =>
-          openRow({ class: "clickable", "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
-            h("td", railCell(v.session, running[i - 1] && running[i - 1].session),
+          openRow({ class: `clickable ${v.id === selected ? "selected" : ""}`, "data-key": v.id, "aria-label": rowLabel(v) }, () => go("requests", v.id),
+            h("td", railCell(v.session, running[i - 1] && running[i - 1].session, "flex"),
               fmt.clock(v.received_at),
-              h("div", { class: "sub mono" }, v.id, v.session ? [" · ", sessionMark(v.session, narrowTo)] : null)),
-            h("td", { class: "mono wrap-anywhere" }, modelCell(v)),
-            h("td", { class: "wrap-anywhere" }, v.backend || "–", h("div", { class: "sub mono" }, v.upstream_model || "")),
-            h("td", null, statusBadge(v.status)),
+              v.session ? h("span", { class: "sub" }, " · ", sessionMark(v.session, narrowTo)) : null,
+              h("div", { class: "sub clamp", title: sends(v) }, sends(v))),
             h("td", { class: "num" }, since(v.received_at, "ms")),
-            h("td", { class: "num" }, v.ttfb_ms === null ? h("span", { class: "muted" }, "waiting") : fmt.ms(v.ttfb_ms)),
+            // An age that keeps growing is what a stalled stream looks like.
+            h("td", { class: "num" }, v.last_byte_at ? rel(v.last_byte_at) : h("span", { class: "muted" }, "waiting")),
+            h("td", null, statusBadge(v.status)),
+            h("td", { class: "mono model flex" }, modelCell(v), backendLine(v), pathNote(v)),
+            h("td", { class: "num" }, fmt.ms(v.ttfb_ms)),
             h("td", { class: "num" }, fmt.bytes(v.bytes)))))
       : data.in_flight.length
         ? h("p", { class: "idle" }, badge("in flight", "info"), ` ${fmt.int(data.in_flight.length)} in flight, hidden by the filter.`)
         : h("p", { class: "idle" }, badge("idle", "ok"),
           // One flex item, or the gap splits the sentence around its age.
           h("span", null, "Nothing in flight.",
-            data.recent.length ? [" The last request finished ", rel(data.recent[0].received_at), "."] : null)));
+            data.recent.length ? [" The last request finished ", rel(endOf(data.recent[0])), "."] : null)));
   };
 
   const drawList = () => {
@@ -1499,6 +1501,17 @@ function modelCell(v, after = null) {
   return [v.requested_model, after, h("div", { class: "sub" }, `→ ${v.model} (${v.matched})`)];
 }
 
+/// When a finished request ended.
+function endOf(v) {
+  return new Date(new Date(v.received_at).getTime() + v.duration_ms).toISOString();
+}
+
+/// What a request is about in one line: what it answers its turn with, or the
+/// prompt or notice that opened it.
+function sends(v) {
+  return (v.answers && v.step) || v.prompt || v.step || "no prompt of its own";
+}
+
 /// Whether a request says which turn it belongs to: a session or a prompt.
 /// One with neither is a row of its own, as the list drew it before turns.
 function hasTurn(v) {
@@ -1584,12 +1597,14 @@ async function showRequest(target, id, scroll) {
       h("dl", { class: "facts" },
         fact("Backend", v.backend ? `${v.backend} (${v.kind}), upstream model ${v.upstream_model}` : "–"),
         fact("Status", v.status === null ? "–" : `${v.status}${v.attempts ? ` after ${v.attempts} attempt(s)` : ""}${v.credential_refreshed ? ", one re-sent with a re-acquired credential" : ""}`),
-        fact("Timing", `headers ${fmt.ms(v.latency_ms)}, first byte ${fmt.ms(v.ttfb_ms)}, total ${fmt.ms(v.duration_ms)}`),
+        fact("Timing", [`headers ${fmt.ms(v.latency_ms)}, first byte ${fmt.ms(v.ttfb_ms)}, `,
+          v.outcome ? `total ${fmt.ms(v.duration_ms)}` : ["running for ", since(v.received_at, "ms")],
+          v.outcome || !v.last_byte_at ? null : [", last byte ", rel(v.last_byte_at)]]),
         v.stop_reason ? fact("Stop reason", h("span", { class: "mono" }, v.stop_reason)) : null,
-        fact("Tokens", v.usage ? tokenFacts(v.usage) : "not reported"),
+        fact("Tokens", v.usage ? tokenFacts(v.usage) : v.outcome ? "not reported" : "not read yet"),
         // Measured only on streamed answers that complete.
         v.output_tokens_per_second ? fact("Output speed", fmt.rate(v.output_tokens_per_second)) : null,
-        fact("Body", fmt.bytes(v.bytes)),
+        fact("Body", `${fmt.bytes(v.bytes)} sent to the client`),
         fact("Outcome", outcomeBadge(v))),
       v.error ? [h("h3", null, v.outcome === "asked_to_resend" ? "Reason" : "Error"), h("pre", null, v.error)] : null,
       v.hints.length ? [h("h3", null, "Hints"), v.hints.map((hint) =>
